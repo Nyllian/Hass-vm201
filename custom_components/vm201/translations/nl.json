@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Verbinden met Velleman VM201",
+        "data": {
+          "host": "Host",
+          "tcp_port": "TCP-poort",
+          "http_port": "HTTP-poort",
+          "username": "Gebruikersnaam",
+          "password": "Wachtwoord"
+        }
+      },
+      "reauth_confirm": {
+        "title": "VM201 opnieuw aanmelden",
+        "data": {
+          "username": "Gebruikersnaam",
+          "password": "Wachtwoord"
+        }
+      }
+    },
+    "error": {"invalid_host": "Een niet-lege host is vereist."},
+    "abort": {"reauth_successful": "Authenticatie bijgewerkt."}
+  }
+}
+

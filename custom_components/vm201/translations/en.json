@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Velleman VM201",
+        "data": {
+          "host": "Host",
+          "tcp_port": "TCP port",
+          "http_port": "HTTP port",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate VM201",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {"invalid_host": "A non-empty host is required."},
+    "abort": {"reauth_successful": "Authentication updated."}
+  }
+}
+
