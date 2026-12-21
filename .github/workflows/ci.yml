@@ -21,7 +21,9 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[test]"
       - run: ruff check pyvm201 custom_components/vm201 tests
-      - run: mypy pyvm201 custom_components/vm201
+      - run: mypy pyvm201
+      - if: matrix.python-version == '3.13'
+        run: mypy pyvm201 custom_components/vm201
       - run: python -m pytest -q
       - run: python -m compileall -q pyvm201 custom_components/vm201
       - run: python -m pip install build

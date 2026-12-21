@@ -3,6 +3,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+pytest.importorskip("homeassistant")
+
 from homeassistant.components.switch import SwitchDeviceClass
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
