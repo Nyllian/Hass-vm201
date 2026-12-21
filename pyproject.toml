@@ -23,6 +23,7 @@ classifiers = [
 test = [
   "homeassistant==2025.9.1; python_version >= '3.13'",
   "mypy>=1.11",
+  "pycares<5; python_version >= '3.13'",
   "pytest>=8",
   "pytest-asyncio>=0.23",
   "ruff>=0.9",
