@@ -25,13 +25,59 @@ entity IDs, and independently refreshed device labels.
 
 ## Installation
 
-1. Add this repository to HACS or copy `custom_components/vm201` to
-   `config/custom_components`.
-2. Restart Home Assistant.
-3. Open **Settings > Devices & services**, choose **Add integration**, and select
-   **Velleman VM201**.
+### 1. Install with HACS
+
+[HACS](https://www.hacs.xyz/docs/use/) must already be installed in Home
+Assistant.
+
+Use the My Home Assistant button below to open this repository directly in HACS:
+
+[![Open Velleman VM201 in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Nyllian&repository=Hass-vm201&category=integration)
+
+1. Select **Download** in HACS.
+2. Restart Home Assistant. On Home Assistant OS or Supervised, use:
+
+   ```bash
+   ha core restart
+   ```
+
+   For Home Assistant Container, restart the container (for example,
+   `docker restart homeassistant`) or use the container host.
+
+<details>
+<summary>Install the integration manually</summary>
+
+1. Download the repository.
+2. Copy `custom_components/vm201` to
+   `config/custom_components/vm201` in Home Assistant.
+3. Restart Home Assistant. On Home Assistant OS or Supervised, use:
+
+   ```bash
+   ha core restart
+   ```
+
+   For Home Assistant Container, restart the container (for example,
+   `docker restart homeassistant`) or use the container host.
+
+</details>
+
+### 2. Add Velleman VM201 to Home Assistant
+
+Use this My Home Assistant button:
+
+[![Add Velleman VM201 to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=vm201)
+
+<details>
+<summary>Manual configuration steps</summary>
+
+1. Open **[Settings > Devices & services](https://my.home-assistant.io/redirect/integrations/)**.
+2. Select **Add integration** in the lower-right corner.
+3. Search for **Velleman VM201** and select it.
 4. Enter the VM201 host or base URL, optional HTTP port, and optional
    username/password.
+5. Complete the setup.
+
+</details>
 
 ## Name synchronization
 
