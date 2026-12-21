@@ -1,240 +1,146 @@
-"""Persistent asynchronous TCP client for the VM201."""
+"""Asynchronous HTTP client for verified VM201 web resources."""
 
 from __future__ import annotations
 
-import asyncio
-import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Mapping
+from typing import Any
 
-from .models import Vm201State
-from .protocol import (
-    CMD_AUTH_OK,
-    CMD_AUTH_REQUIRED,
-    CMD_CHANNEL_NAME,
-    CMD_DISCONNECT,
-    CMD_PASSWORD,
-    CMD_STATUS_PUSH,
-    CMD_STATUS_REQUEST,
-    CMD_USERNAME,
-    ChecksumMode,
-    build_frame,
-    detect_checksum,
-    extract_frames,
-    sanitize_ascii,
-)
+from aiohttp import BasicAuth, ClientError, ClientResponse, ClientSession, ClientTimeout
+from yarl import URL
 
-from .protocol import Vm201ProtocolError
-
-StateCallback = Callable[[Vm201State, dict[str, object]], Awaitable[None] | None]
+from .errors import Vm201AuthError, Vm201ConnectionError
+from .models import TimerProgram, Vm201Data, Vm201Names
+from .parsers import parse_names, parse_state
 
 
-class Vm201ConnectionError(Exception):
-    """The VM201 could not be reached or maintained a connection."""
-
-
-class Vm201AuthError(Exception):
-    """The VM201 rejected the configured credentials."""
-
-
-class Vm201TcpClient:
-    """Receive local pushes and send commands over the VM201 TCP protocol."""
+class Vm201Client:
+    """Communicate with a VM201 through Home Assistant's shared session."""
 
     def __init__(
         self,
+        session: ClientSession,
         host: str,
-        port: int = 9760,
         username: str = "",
         password: str = "",
-        on_state: StateCallback | None = None,
-        on_connection: Callable[[bool], Awaitable[None] | None] | None = None,
-        reconnect_delays: tuple[float, ...] = (1, 2, 5, 15, 60),
-        request_timeout: float = 30,
+        *,
+        http_port: int = 80,
+        request_timeout: float = 10,
     ) -> None:
-        self.host = host
-        self.port = port
-        self.username = username
-        self.password = password
-        self.on_state = on_state
-        self.on_connection = on_connection
-        self.reconnect_delays = reconnect_delays
-        self.request_timeout = request_timeout
-        self.state = Vm201State()
-        self._checksum_mode: ChecksumMode = "twos"
-        self._checksum_locked = False
-        self._reader: asyncio.StreamReader | None = None
-        self._writer: asyncio.StreamWriter | None = None
-        self._stop = asyncio.Event()
-        self._tx_lock = asyncio.Lock()
+        raw_host = host.strip()
+        if "://" in raw_host:
+            base = URL(raw_host)
+        else:
+            base = URL.build(scheme="http", host=raw_host, port=http_port)
+        self._base_url = base.with_path(f"{base.path.rstrip('/')}/")
+        self._session = session
+        self._auth = BasicAuth(username, password) if username or password else None
+        self._timeout = ClientTimeout(total=request_timeout)
 
-    async def _notify_state(self, event: dict[str, object]) -> None:
-        if self.on_state is None:
-            return
-        result = self.on_state(self.state, event)
-        if inspect.isawaitable(result):
-            await result
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: Mapping[str, Any] | None = None,
+    ) -> str:
+        try:
+            async with self._session.request(
+                method,
+                self._base_url.join(
+                    URL(path.lstrip("/") if self._base_url.path != "/" else path)
+                ),
+                auth=self._auth,
+                data=data,
+                timeout=self._timeout,
+            ) as response:
+                await self._raise_for_status(response)
+                return await response.text(errors="replace")
+        except Vm201AuthError:
+            raise
+        except (ClientError, TimeoutError) as err:
+            raise Vm201ConnectionError(
+                f"Could not communicate with VM201 at {self._base_url.host}"
+            ) from err
 
-    async def _notify_connection(self, connected: bool) -> None:
-        changed = self.state.connected != connected
-        self.state.connected = connected
-        if changed and self.on_connection is not None:
-            result = self.on_connection(connected)
-            if inspect.isawaitable(result):
-                await result
+    @staticmethod
+    async def _raise_for_status(response: ClientResponse) -> None:
+        if response.status in (401, 403):
+            raise Vm201AuthError("VM201 rejected the configured credentials")
+        if not 200 <= response.status < 300:
+            path = response.request_info.url.path
+            raise Vm201ConnectionError(
+                f"VM201 returned HTTP {response.status} for {path}"
+            )
 
-    async def send(self, command: int, payload: bytes = b"") -> None:
-        writer = self._writer
-        if writer is None or writer.is_closing():
-            raise Vm201ConnectionError("VM201 TCP connection is not available")
-        async with self._tx_lock:
-            writer.write(build_frame(command, payload, self._checksum_mode))
-            await writer.drain()
+    async def async_validate_connection(self) -> None:
+        """Verify configured HTTP access."""
+        await self._request("GET", "/")
 
-    async def request_status(self) -> None:
-        await self.send(CMD_STATUS_REQUEST)
+    async def async_fetch_names(self) -> Vm201Names:
+        """Fetch labels from the verified Manage names page."""
+        return parse_names(await self._request("GET", "/names.html"))
 
-    async def close(self) -> None:
-        self._stop.set()
-        if self._writer is not None:
-            self._writer.close()
-            await self._writer.wait_closed()
-            self._writer = None
-        await self._notify_connection(False)
-
-    async def set_output(self, channel_index: int, is_on: bool) -> None:
-        raise NotImplementedError(
-            "VM201 firmware output-control payloads must be supplied by the HTTP "
-            "adapter; no documented safe binary command is available."
+    async def async_fetch_data(self, names: Vm201Names) -> Vm201Data:
+        """Fetch live relay and input states from the verified status resource."""
+        outputs, input_state = parse_state(
+            await self._request("GET", "/cgi/status.cgi")
+        )
+        return Vm201Data(
+            names=names,
+            outputs=outputs,
+            input_channel=input_state,
         )
 
-    def _detect_checksum(self, frame: bytes) -> None:
-        if self._checksum_locked or len(frame) < 5:
-            return
-        mode = detect_checksum(frame)
-        if mode is not None:
-            self._checksum_mode = mode
-            self._checksum_locked = True
+    async def async_set_output(self, channel: int, enabled: bool) -> None:
+        """Retain the previously supported output command contract."""
+        self._validate_channel(channel)
+        await self._request(
+            "POST",
+            "/cgi-bin/output.cgi",
+            data={"channel": channel, "state": int(enabled)},
+        )
 
-    async def handle_frame(self, frame: bytes, auth_sent: bool) -> bool:
-        self._detect_checksum(frame)
-        if len(frame) < 5:
-            raise Vm201ProtocolError("VM201 frame is shorter than five bytes")
-        command = frame[2]
-        payload = frame[3:-2]
+    async def async_set_channel_timer(self, channel: int, enabled: bool) -> None:
+        """Retain the previously supported per-channel timer command."""
+        self._validate_channel(channel)
+        await self._request(
+            "POST",
+            "/cgi-bin/output.cgi",
+            data={"channel": channel, "timer": int(enabled)},
+        )
 
-        if command == CMD_AUTH_REQUIRED:
-            if auth_sent:
-                self.state.auth_mode = "failed"
-                raise Vm201AuthError("VM201 rejected the username or password")
-            self.state.auth_mode = "required"
-            return False
+    async def async_pulse_channel(self, channel: int, duration: int, unit: str) -> None:
+        """Retain the previously supported pulse command contract."""
+        self._validate_channel(channel)
+        if duration not in range(1, 100) or unit not in {"s", "m", "h"}:
+            raise ValueError("pulse duration must be 1..99 and unit must be s, m, or h")
+        await self._request(
+            "POST",
+            "/cgi-bin/pulse.cgi",
+            data={"channel": channel, "duration": duration, "unit": unit},
+        )
 
-        if command == CMD_DISCONNECT:
-            if auth_sent:
-                self.state.auth_mode = "failed"
-                raise Vm201AuthError("VM201 closed the session after authentication")
-            raise Vm201ConnectionError("VM201 requested a disconnect")
+    async def async_set_timer(self, timer: TimerProgram) -> None:
+        """Retain the previously supported timer form contract."""
+        if timer.slot not in range(1, 29):
+            raise ValueError("timer slot must be between 1 and 28")
+        if timer.channel_index not in range(8):
+            raise ValueError("timer channel index must be between 0 and 7")
+        data = timer.as_dict()
+        data["weekday"] = "" if data["weekday"] is None else data["weekday"]
+        await self._request("POST", "/cgi-bin/timer.cgi", data=data)
 
-        if command == CMD_AUTH_OK:
-            self.state.auth_mode = "required" if auth_sent else "none"
-            await self._notify_connection(True)
-            return True
+    async def async_clear_timer(self, slot: int) -> None:
+        """Retain the previously supported timer clear command."""
+        if slot not in range(1, 29):
+            raise ValueError("timer slot must be between 1 and 28")
+        await self._request(
+            "POST",
+            "/cgi-bin/timer.cgi",
+            data={"slot": slot, "enabled": 0, "clear": 1},
+        )
 
-        if command == CMD_CHANNEL_NAME:
-            if len(payload) < 17:
-                raise Vm201ProtocolError("VM201 channel-name frame is truncated")
-            mask = payload[0]
-            name = (
-                payload[1:17]
-                .split(b"\x00", 1)[0]
-                .decode("ascii", errors="replace")
-                .strip()
-            )
-            for index in range(8):
-                if mask & (1 << index):
-                    self.state.outputs[index].name = name or f"Relay {index + 1}"
-            await self._notify_state(
-                {"event": "vm201_channel_name_changed", "mask": mask, "name": name}
-            )
-
-        elif command == CMD_STATUS_PUSH:
-            if len(payload) < 3:
-                raise Vm201ProtocolError("VM201 status frame is truncated")
-            relay_mask, timer_mask, input_byte = payload[:3]
-            changed_relays: list[int] = []
-            changed_timers: list[int] = []
-            for index, output in enumerate(self.state.outputs):
-                is_on = bool(relay_mask & (1 << index))
-                timer_running = bool(timer_mask & (1 << index))
-                if output.is_on != is_on:
-                    changed_relays.append(index + 1)
-                    output.is_on = is_on
-                if output.timer_running != timer_running:
-                    changed_timers.append(index + 1)
-                    output.timer_running = timer_running
-            input_active = input_byte == 0x01
-            input_changed = self.state.input_channel.is_active != input_active
-            self.state.input_channel.is_active = input_active
-            await self._notify_state(
-                {
-                    "event": "vm201_state_changed",
-                    "changed_relays": changed_relays,
-                    "changed_timers": changed_timers,
-                    "input_active": input_active,
-                    "input_changed": input_changed,
-                }
-            )
-        return True
-
-    async def run_forever(self) -> None:
-        attempt = 0
-        while not self._stop.is_set():
-            try:
-                self._reader, self._writer = await asyncio.open_connection(
-                    self.host, self.port
-                )
-                buffer = bytearray()
-                auth_sent = False
-                attempt = 0
-                while not self._stop.is_set():
-                    try:
-                        chunk = await asyncio.wait_for(
-                            self._reader.read(4096), self.request_timeout
-                        )
-                    except TimeoutError:
-                        if self.state.connected:
-                            await self.request_status()
-                        continue
-                    if not chunk:
-                        raise Vm201ConnectionError("VM201 closed the TCP connection")
-                    buffer.extend(chunk)
-                    for frame in extract_frames(buffer):
-                        ready = await self.handle_frame(frame, auth_sent)
-                        if not ready and not auth_sent:
-                            auth_sent = True
-                            await self.send(
-                                CMD_USERNAME, sanitize_ascii(self.username, 9)
-                            )
-                            await self.send(
-                                CMD_PASSWORD, sanitize_ascii(self.password, 9)
-                            )
-                        elif ready and frame[2] == CMD_AUTH_OK:
-                            await self.request_status()
-            except Vm201AuthError:
-                await self._notify_connection(False)
-                raise
-            except (OSError, Vm201ConnectionError, Vm201ProtocolError):
-                await self._notify_connection(False)
-                delay = self.reconnect_delays[
-                    min(attempt, len(self.reconnect_delays) - 1)
-                ]
-                attempt += 1
-                try:
-                    await asyncio.wait_for(self._stop.wait(), delay)
-                except TimeoutError:
-                    pass
-            finally:
-                if self._writer is not None:
-                    self._writer.close()
-                    await self._writer.wait_closed()
-                    self._writer = None
-
+    @staticmethod
+    def _validate_channel(channel: int) -> None:
+        if channel not in range(1, 9):
+            raise ValueError("channel must be between 1 and 8")

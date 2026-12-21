@@ -1,0 +1,23 @@
+<status>
+  <leds>
+    <led>1</led>
+    <led>0</led>
+    <led>1</led>
+    <led>0</led>
+    <led>1</led>
+    <led>0</led>
+    <led>1</led>
+    <led>0</led>
+  </leds>
+  <timers>
+    <timer>0</timer>
+    <timer>1</timer>
+    <timer>0</timer>
+    <timer>1</timer>
+    <timer>0</timer>
+    <timer>1</timer>
+    <timer>0</timer>
+    <timer>1</timer>
+  </timers>
+  <input>1</input>
+</status>

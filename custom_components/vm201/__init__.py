@@ -2,202 +2,216 @@
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from dataclasses import dataclass
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_interval
 
-from .pyvm201 import NtpSettings, TimerAction, TimerProgram, PulseUnit, ScheduleMask
+from .const import (
+    CONF_HTTP_PORT,
+    DEFAULT_HTTP_PORT,
+    DOMAIN,
+    LEGACY_NAME_UNIQUE_ID_SUFFIXES,
+    PLATFORMS,
+)
+from .coordinator import NAME_REFRESH_DELTA, Vm201Coordinator
+from .pyvm201 import (
+    TimerAction,
+    TimerProgram,
+    Vm201Client,
+    Vm201ConnectionError,
+    Vm201ParseError,
+)
 
-from .const import DOMAIN, PLATFORMS
-from .coordinator import Vm201Coordinator
-
-type Vm201ConfigEntry = ConfigEntry[Vm201Coordinator]
-
-SERVICE_PULSE = "pulse_channel"
-SERVICE_SET_TIMER = "set_timer"
-SERVICE_CLEAR_TIMER = "clear_timer"
-SERVICE_RENAME = "rename_channels"
-SERVICE_NTP = "configure_ntp"
-SERVICE_EXPORT = "export_backup"
-SERVICE_IMPORT = "import_backup"
-
-
-async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
-    """Set up the VM201 integration services."""
-    hass.data.setdefault(DOMAIN, {})
-    return True
+_LOGGER = logging.getLogger(__name__)
 
 
-async def async_setup_entry(
-    hass: HomeAssistant, entry: Vm201ConfigEntry
-) -> bool:
-    """Set up VM201 from a config entry."""
-    coordinator = Vm201Coordinator(hass, entry)
-    entry.runtime_data = coordinator
-    await coordinator.async_start()
-    hass.data[DOMAIN][entry.entry_id] = coordinator
+@dataclass(slots=True)
+class Vm201RuntimeData:
+    coordinator: Vm201Coordinator
+
+
+type Vm201ConfigEntry = ConfigEntry[Vm201RuntimeData]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: Vm201ConfigEntry) -> bool:
+    """Set up VM201 with an initial state and complete name map."""
+    data = entry.data
+    client = Vm201Client(
+        async_get_clientsession(hass),
+        data[CONF_HOST],
+        data.get(CONF_USERNAME, ""),
+        data.get(CONF_PASSWORD, ""),
+        http_port=data.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT),
+    )
+    coordinator = Vm201Coordinator(hass, entry, client)
+    has_cached_names = await coordinator.async_load_cached_names()
+    names_refreshed = await coordinator.async_refresh_names()
+    if not has_cached_names and not names_refreshed:
+        raise ConfigEntryNotReady("Unable to obtain a complete VM201 name map")
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady:
+        raise
+    except (Vm201ConnectionError, Vm201ParseError) as err:
+        raise ConfigEntryNotReady(str(err)) from err
+
+    entry.runtime_data = Vm201RuntimeData(coordinator)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    entry.async_on_unload(
+        async_track_time_interval(
+            hass, coordinator.async_periodic_name_refresh, NAME_REFRESH_DELTA
+        )
+    )
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_register_services(hass)
     return True
 
 
-async def async_unload_entry(
-    hass: HomeAssistant, entry: Vm201ConfigEntry
-) -> bool:
-    """Unload a VM201 config entry."""
+async def async_unload_entry(hass: HomeAssistant, entry: Vm201ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        await entry.runtime_data.async_stop()
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.data[DOMAIN]:
-            for service in (
-                SERVICE_PULSE,
-                SERVICE_SET_TIMER,
-                SERVICE_CLEAR_TIMER,
-                SERVICE_RENAME,
-                SERVICE_NTP,
-                SERVICE_EXPORT,
-                SERVICE_IMPORT,
-            ):
+            for service in ("pulse_channel", "set_timer", "clear_timer"):
                 hass.services.async_remove(DOMAIN, service)
     return unloaded
 
 
-def _coordinators(hass: HomeAssistant) -> list[Vm201Coordinator]:
-    return [
-        value
-        for value in hass.data[DOMAIN].values()
-        if isinstance(value, Vm201Coordinator)
-    ]
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Remove only positively identified obsolete name entities."""
+    if entry.version > 2:
+        _LOGGER.error(
+            "Cannot migrate VM201 entry from future version %s", entry.version
+        )
+        return False
+    if entry.version == 1:
+        registry = er.async_get(hass)
+        removed = 0
+        for entity_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if not entity_entry.unique_id.startswith(entry.entry_id):
+                continue
+            if any(
+                entity_entry.unique_id.endswith(suffix)
+                for suffix in LEGACY_NAME_UNIQUE_ID_SUFFIXES
+            ):
+                registry.async_remove(entity_entry.entity_id)
+                removed += 1
+        data = dict(entry.data)
+        data.pop("tcp_port", None)
+        hass.config_entries.async_update_entry(entry, data=data, version=2)
+        _LOGGER.info("VM201 migration removed %s obsolete name entities", removed)
+    return True
 
 
-def _resolve_coordinator(
-    hass: HomeAssistant, call: ServiceCall
-) -> Vm201Coordinator:
-    coordinators = _coordinators(hass)
-    entry_id = call.data.get("entry_id")
+async def _async_update_listener(hass: HomeAssistant, entry: Vm201ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _get_coordinator(hass: HomeAssistant, entry_id: str | None) -> Vm201Coordinator:
+    coordinators: dict[str, Vm201Coordinator] = hass.data.get(DOMAIN, {})
+    if entry_id and entry_id in coordinators:
+        return coordinators[entry_id]
     if len(coordinators) == 1 and not entry_id:
-        return coordinators[0]
-    matches = [item for item in coordinators if item.entry.entry_id == entry_id]
-    if len(matches) == 1:
-        return matches[0]
-    raise HomeAssistantError("Specify entry_id when multiple VM201 devices exist")
+        return next(iter(coordinators.values()))
+    raise HomeAssistantError("entry_id is required when multiple VM201 devices exist")
 
 
 async def _async_register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, SERVICE_PULSE):
+    if hass.services.has_service(DOMAIN, "pulse_channel"):
         return
 
-    base = {vol.Optional("entry_id"): cv.string}
-
-    async def pulse(call: ServiceCall) -> None:
-        coordinator = _resolve_coordinator(hass, call)
-        try:
-            await coordinator.http.pulse_channel(
-                int(call.data["channel"]),
-                int(call.data["duration"]),
-                str(call.data["unit"]),
-            )
-        finally:
-            await coordinator.async_sync_status()
+    async def pulse_channel(call: ServiceCall) -> None:
+        coordinator = _get_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.async_pulse_channel(
+            int(call.data["channel"]),
+            int(call.data["duration"]),
+            str(call.data["unit"]),
+        )
 
     async def set_timer(call: ServiceCall) -> None:
-        coordinator = _resolve_coordinator(hass, call)
-        timer = TimerProgram(
-            slot=int(call.data["slot"]),
-            channel_index=int(call.data["channel"]) - 1,
-            name=str(call.data.get("name", "")),
-            enabled=bool(call.data.get("enabled", True)),
-            schedule=ScheduleMask(call.data.get("schedule", "every_day")),
-            weekday=(
-                int(call.data["weekday"])
-                if call.data.get("weekday") is not None
-                else None
-            ),
-            hour=int(str(call.data["time"]).split(":", 1)[0]),
-            minute=int(str(call.data["time"]).split(":", 1)[1]),
-            action=TimerAction(call.data.get("action", "on")),
-            pulse_duration=int(call.data.get("pulse_duration", 1)),
-            pulse_unit=PulseUnit(call.data.get("pulse_unit", "s")),
+        time_value = str(call.data["time"])
+        hour, minute = (int(part) for part in time_value.split(":")[:2])
+        await _get_coordinator(hass, call.data.get("entry_id")).async_set_timer(
+            TimerProgram(
+                slot=int(call.data["slot"]),
+                channel_index=int(call.data["channel"]) - 1,
+                name=str(call.data.get("name", "")),
+                enabled=bool(call.data.get("enabled", True)),
+                schedule=str(call.data.get("schedule", "every_day")),
+                weekday=(
+                    int(call.data["weekday"])
+                    if call.data.get("weekday") is not None
+                    else None
+                ),
+                hour=hour,
+                minute=minute,
+                action=TimerAction(str(call.data.get("action", "on"))),
+                pulse_duration=int(call.data.get("pulse_duration", 1)),
+                pulse_unit=str(call.data.get("pulse_unit", "s")),
+            )
         )
-        await coordinator.async_set_timer(timer)
 
     async def clear_timer(call: ServiceCall) -> None:
-        await _resolve_coordinator(hass, call).async_clear_timer(
+        await _get_coordinator(hass, call.data.get("entry_id")).async_clear_timer(
             int(call.data["slot"])
         )
 
-    async def rename(call: ServiceCall) -> None:
-        coordinator = _resolve_coordinator(hass, call)
-        for index, field in enumerate(f"output_{index}_name" for index in range(1, 9)):
-            if field in call.data:
-                await coordinator.async_rename_output(index, str(call.data[field]))
-        if "input_name" in call.data:
-            name = str(call.data["input_name"])
-            await coordinator.http.rename_input(name)
-            coordinator.state.input_channel.name = name
-        await coordinator.async_save()
-
-    async def configure_ntp(call: ServiceCall) -> None:
-        coordinator = _resolve_coordinator(hass, call)
-        settings = NtpSettings(
-            enabled=bool(call.data.get("enabled", True)),
-            server=str(call.data["server"]),
-            timezone_offset_minutes=int(call.data["timezone_offset_minutes"]),
-            dst_enabled=bool(call.data.get("dst_enabled", True)),
-        )
-        await coordinator.http.configure_ntp(settings)
-        coordinator.state.ntp = settings
-        await coordinator.async_save()
-        await coordinator.async_sync_ntp()
-
-    async def export_backup(call: ServiceCall) -> ServiceResponse:
-        return _resolve_coordinator(hass, call).export_data()
-
-    async def import_backup(call: ServiceCall) -> None:
-        backup = call.data["backup"]
-        if not isinstance(backup, dict):
-            raise HomeAssistantError("backup must be a mapping")
-        await _resolve_coordinator(hass, call).async_import(backup)
-
     hass.services.async_register(
         DOMAIN,
-        SERVICE_PULSE,
-        pulse,
+        "pulse_channel",
+        pulse_channel,
         schema=vol.Schema(
             {
-                **base,
-                vol.Required("channel"): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
-                vol.Required("duration"): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+                vol.Optional("entry_id"): str,
+                vol.Required("channel"): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=8)
+                ),
+                vol.Required("duration"): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=99)
+                ),
                 vol.Required("unit"): vol.In(["s", "m", "h"]),
             }
         ),
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_SET_TIMER,
+        "set_timer",
         set_timer,
         schema=vol.Schema(
             {
-                **base,
-                vol.Required("slot"): vol.All(vol.Coerce(int), vol.Range(min=1, max=28)),
-                vol.Required("channel"): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
-                vol.Optional("name", default=""): cv.string,
+                vol.Optional("entry_id"): str,
+                vol.Required("slot"): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=28)
+                ),
+                vol.Required("channel"): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=8)
+                ),
+                vol.Optional("name", default=""): str,
                 vol.Optional("enabled", default=True): cv.boolean,
                 vol.Optional("schedule", default="every_day"): vol.In(
-                    [item.value for item in ScheduleMask]
+                    [
+                        "day",
+                        "weekend",
+                        "working_days",
+                        "every_day",
+                        "except_sunday",
+                    ]
                 ),
                 vol.Optional("weekday"): vol.All(
                     vol.Coerce(int), vol.Range(min=0, max=6)
                 ),
                 vol.Required("time"): cv.time,
-                vol.Optional("action", default="on"): vol.In(
-                    [item.value for item in TimerAction]
-                ),
+                vol.Optional("action", default="on"): vol.In(["on", "off", "pulse"]),
                 vol.Optional("pulse_duration", default=1): vol.All(
                     vol.Coerce(int), vol.Range(min=1, max=99)
                 ),
@@ -207,59 +221,14 @@ async def _async_register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_CLEAR_TIMER,
+        "clear_timer",
         clear_timer,
         schema=vol.Schema(
             {
-                **base,
-                vol.Required("slot"): vol.All(vol.Coerce(int), vol.Range(min=1, max=28)),
-            }
-        ),
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_RENAME,
-        rename,
-        schema=vol.Schema(
-            {
-                **base,
-                **{
-                    vol.Optional(f"output_{index}_name"): vol.All(
-                        cv.string, vol.Length(max=16)
-                    )
-                    for index in range(1, 9)
-                },
-                vol.Optional("input_name"): cv.string,
-            }
-        ),
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_NTP,
-        configure_ntp,
-        schema=vol.Schema(
-            {
-                **base,
-                vol.Optional("enabled", default=True): cv.boolean,
-                vol.Required("server"): cv.string,
-                vol.Required("timezone_offset_minutes"): vol.All(
-                    vol.Coerce(int), vol.Range(min=-720, max=840)
+                vol.Optional("entry_id"): str,
+                vol.Required("slot"): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=28)
                 ),
-                vol.Optional("dst_enabled", default=True): cv.boolean,
             }
         ),
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_EXPORT,
-        export_backup,
-        schema=vol.Schema(base),
-        supports_response=SupportsResponse.ONLY,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_IMPORT,
-        import_backup,
-        schema=vol.Schema({**base, vol.Required("backup"): dict}),
-    )
-

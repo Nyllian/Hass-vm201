@@ -1,0 +1,75 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect to Velleman VM201",
+        "description": "Use the local VM201 web address. Leave credentials empty when the board has no login.",
+        "data": {
+          "host": "Host or base URL",
+          "http_port": "HTTP port",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate VM201",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure VM201",
+        "data": {
+          "host": "Host or base URL",
+          "http_port": "HTTP port",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the VM201.",
+      "invalid_host": "Enter a valid VM201 host or base URL.",
+      "invalid_auth": "Invalid VM201 authentication.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This VM201 is already configured.",
+      "reauth_successful": "Authentication updated.",
+      "reconfigure_successful": "Configuration updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "VM201 polling",
+        "data": {
+          "scan_interval": "State polling interval (seconds)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "refresh_names": {
+        "name": "Refresh names"
+      }
+    }
+  },
+  "services": {
+    "pulse_channel": {
+      "name": "Pulse channel",
+      "description": "Activate one output for a bounded duration."
+    },
+    "set_timer": {
+      "name": "Set timer",
+      "description": "Create or replace one VM201 timer slot."
+    },
+    "clear_timer": {
+      "name": "Clear timer",
+      "description": "Clear one VM201 timer slot."
+    }
+  }
+}

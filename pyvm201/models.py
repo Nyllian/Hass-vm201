@@ -1,24 +1,69 @@
-"""Domain models for the VM201."""
+"""Immutable VM201 data models."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Literal
+from typing import Any
 
 
-class ScheduleMask(StrEnum):
-    DAY = "day"
-    WEEKEND = "weekend"
-    WORKING_DAYS = "working_days"
-    EVERY_DAY = "every_day"
-    EXCEPT_SUNDAY = "except_sunday"
+@dataclass(frozen=True, slots=True)
+class Vm201Names:
+    outputs: tuple[str, ...] = tuple(f"Relay {index}" for index in range(1, 9))
+    input_name: str = "Input"
+
+    def __post_init__(self) -> None:
+        if len(self.outputs) != 8:
+            raise ValueError("VM201 requires exactly eight output names")
+
+    def changed_from(self, other: Vm201Names) -> bool:
+        return self != other
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "outputs": list(self.outputs),
+            "input_name": self.input_name,
+        }
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> Vm201Names:
+        outputs = value.get("outputs")
+        if not isinstance(outputs, list) or len(outputs) != 8:
+            raise ValueError("Cached VM201 names must contain exactly eight outputs")
+        return cls(
+            tuple(str(name) for name in outputs),
+            str(value.get("input_name", "Input")),
+        )
 
 
-class PulseUnit(StrEnum):
-    SECONDS = "s"
-    MINUTES = "m"
-    HOURS = "h"
+@dataclass(frozen=True, slots=True)
+class OutputState:
+    index: int
+    is_on: bool
+    timer_running: bool
+
+
+@dataclass(frozen=True, slots=True)
+class InputState:
+    is_active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TimerSchedule:
+    slot: int
+    channel_index: int
+    day: str
+    time: str
+    action: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "slot": self.slot,
+            "channel": self.channel_index + 1,
+            "day": self.day,
+            "time": self.time,
+            "action": self.action,
+        }
 
 
 class TimerAction(StrEnum):
@@ -27,105 +72,87 @@ class TimerAction(StrEnum):
     PULSE = "pulse"
 
 
-@dataclass(slots=True)
-class OutputChannel:
-    index: int
-    name: str
-    display_name: str = ""
-    is_on: bool = False
-    timer_running: bool = False
-
-
-@dataclass(slots=True)
-class InputChannel:
-    name: str = "Input 1"
-    is_active: bool = False
-
-
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class TimerProgram:
+    """Backward-compatible persisted timer-slot command."""
+
     slot: int
     channel_index: int
     name: str = ""
     enabled: bool = True
-    schedule: ScheduleMask = ScheduleMask.EVERY_DAY
+    schedule: str = "every_day"
     weekday: int | None = None
     hour: int = 0
     minute: int = 0
     action: TimerAction = TimerAction.ON
     pulse_duration: int = 1
-    pulse_unit: PulseUnit = PulseUnit.SECONDS
+    pulse_unit: str = "s"
 
-    def as_dict(self) -> dict[str, object]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "slot": self.slot,
             "channel_index": self.channel_index,
             "name": self.name,
             "enabled": self.enabled,
-            "schedule": self.schedule.value,
+            "schedule": self.schedule,
             "weekday": self.weekday,
             "hour": self.hour,
             "minute": self.minute,
             "action": self.action.value,
             "pulse_duration": self.pulse_duration,
-            "pulse_unit": self.pulse_unit.value,
+            "pulse_unit": self.pulse_unit,
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, object]) -> TimerProgram:
+    def from_dict(cls, value: dict[str, Any]) -> TimerProgram:
         return cls(
-            slot=int(data["slot"]),
-            channel_index=int(data["channel_index"]),
-            name=str(data.get("name", "")),
-            enabled=bool(data.get("enabled", True)),
-            schedule=ScheduleMask(str(data.get("schedule", "every_day"))),
-            weekday=None if data.get("weekday") is None else int(data["weekday"]),
-            hour=int(data.get("hour", 0)),
-            minute=int(data.get("minute", 0)),
-            action=TimerAction(str(data.get("action", "on"))),
-            pulse_duration=int(data.get("pulse_duration", 1)),
-            pulse_unit=PulseUnit(str(data.get("pulse_unit", "s"))),
-        )
-
-
-@dataclass(slots=True)
-class NtpSettings:
-    enabled: bool = True
-    server: str = "pool.ntp.org"
-    timezone_offset_minutes: int = 60
-    dst_enabled: bool = True
-    last_synced_iso: str | None = None
-
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "enabled": self.enabled,
-            "server": self.server,
-            "timezone_offset_minutes": self.timezone_offset_minutes,
-            "dst_enabled": self.dst_enabled,
-            "last_synced_iso": self.last_synced_iso,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, object]) -> NtpSettings:
-        return cls(
-            enabled=bool(data.get("enabled", True)),
-            server=str(data.get("server", "pool.ntp.org")),
-            timezone_offset_minutes=int(data.get("timezone_offset_minutes", 60)),
-            dst_enabled=bool(data.get("dst_enabled", True)),
-            last_synced_iso=(
-                str(data["last_synced_iso"]) if data.get("last_synced_iso") else None
+            slot=int(value["slot"]),
+            channel_index=int(value["channel_index"]),
+            name=str(value.get("name", "")),
+            enabled=bool(value.get("enabled", True)),
+            schedule=str(value.get("schedule", "every_day")),
+            weekday=(
+                int(value["weekday"]) if value.get("weekday") is not None else None
             ),
+            hour=int(value.get("hour", 0)),
+            minute=int(value.get("minute", 0)),
+            action=TimerAction(str(value.get("action", "on"))),
+            pulse_duration=int(value.get("pulse_duration", 1)),
+            pulse_unit=str(value.get("pulse_unit", "s")),
         )
 
 
-@dataclass(slots=True)
-class Vm201State:
-    outputs: list[OutputChannel] = field(
-        default_factory=lambda: [OutputChannel(i, f"Relay {i + 1}") for i in range(8)]
+@dataclass(frozen=True, slots=True)
+class Vm201Data:
+    names: Vm201Names = field(default_factory=Vm201Names)
+    outputs: tuple[OutputState, ...] = tuple(
+        OutputState(index, False, False) for index in range(8)
     )
-    input_channel: InputChannel = field(default_factory=InputChannel)
-    timers: dict[int, TimerProgram] = field(default_factory=dict)
-    ntp: NtpSettings = field(default_factory=NtpSettings)
-    connected: bool = False
-    auth_mode: Literal["none", "required", "failed"] = "none"
+    input_channel: InputState = field(default_factory=lambda: InputState(False))
+    schedules: tuple[TimerSchedule, ...] = ()
+    timer_programs: tuple[TimerProgram, ...] = ()
+    device_name: str = "Velleman VM201"
+    firmware_version: str | None = None
 
+    def with_names(self, names: Vm201Names) -> Vm201Data:
+        return replace(self, names=names)
+
+    def schedules_for_channel(self, channel_index: int) -> tuple[TimerSchedule, ...]:
+        parsed = tuple(
+            schedule
+            for schedule in self.schedules
+            if schedule.channel_index == channel_index
+        )
+        if parsed:
+            return parsed
+        return tuple(
+            TimerSchedule(
+                slot=program.slot,
+                channel_index=program.channel_index,
+                day=program.schedule,
+                time=f"{program.hour:02d}:{program.minute:02d}",
+                action=program.action.value,
+            )
+            for program in self.timer_programs
+            if program.channel_index == channel_index
+        )

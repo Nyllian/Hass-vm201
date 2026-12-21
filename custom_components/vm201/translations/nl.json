@@ -1,11 +1,12 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Verbinden met Velleman VM201",
+        "description": "Gebruik het lokale VM201-webadres. Laat inloggegevens leeg wanneer de kaart geen login gebruikt.",
         "data": {
-          "host": "Host",
-          "tcp_port": "TCP-poort",
+          "host": "Host of basis-URL",
           "http_port": "HTTP-poort",
           "username": "Gebruikersnaam",
           "password": "Wachtwoord"
@@ -17,10 +18,58 @@
           "username": "Gebruikersnaam",
           "password": "Wachtwoord"
         }
+      },
+      "reconfigure": {
+        "title": "VM201 opnieuw configureren",
+        "data": {
+          "host": "Host of basis-URL",
+          "http_port": "HTTP-poort",
+          "username": "Gebruikersnaam",
+          "password": "Wachtwoord"
+        }
       }
     },
-    "error": {"invalid_host": "Een niet-lege host is vereist."},
-    "abort": {"reauth_successful": "Authenticatie bijgewerkt."}
+    "error": {
+      "cannot_connect": "Kan geen verbinding maken met de VM201.",
+      "invalid_host": "Voer een geldige VM201-host of basis-URL in.",
+      "invalid_auth": "Ongeldige VM201-authenticatie.",
+      "unknown": "Onverwachte fout."
+    },
+    "abort": {
+      "already_configured": "Deze VM201 is al geconfigureerd.",
+      "reauth_successful": "Authenticatie bijgewerkt.",
+      "reconfigure_successful": "Configuratie bijgewerkt."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "VM201-polling",
+        "data": {
+          "scan_interval": "State-pollinterval (seconden)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "refresh_names": {
+        "name": "Namen vernieuwen"
+      }
+    }
+  },
+  "services": {
+    "pulse_channel": {
+      "name": "Kanaal pulseren",
+      "description": "Activeer één uitgang voor een begrensde duur."
+    },
+    "set_timer": {
+      "name": "Timer instellen",
+      "description": "Maak of vervang één VM201-timerslot."
+    },
+    "clear_timer": {
+      "name": "Timer wissen",
+      "description": "Wis één VM201-timerslot."
+    }
   }
 }
-

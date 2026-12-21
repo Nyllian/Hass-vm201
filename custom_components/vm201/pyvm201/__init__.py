@@ -1,49 +1,33 @@
-"""Async client for the Velleman VM201."""
+"""Vendored VM201 protocol package for the Home Assistant integration."""
 
-from typing import Any
-
-from .client import (
+from .client import Vm201Client
+from .errors import (
     Vm201AuthError,
     Vm201ConnectionError,
-    Vm201ProtocolError,
-    Vm201TcpClient,
+    Vm201Error,
+    Vm201ParseError,
 )
 from .models import (
-    InputChannel,
-    NtpSettings,
-    OutputChannel,
-    PulseUnit,
-    ScheduleMask,
+    InputState,
+    OutputState,
     TimerAction,
     TimerProgram,
-    Vm201State,
+    TimerSchedule,
+    Vm201Data,
+    Vm201Names,
 )
 
 __all__ = [
-    "InputChannel",
-    "NtpSettings",
-    "OutputChannel",
-    "PulseUnit",
-    "ScheduleMask",
+    "InputState",
+    "OutputState",
     "TimerAction",
     "TimerProgram",
+    "TimerSchedule",
     "Vm201AuthError",
+    "Vm201Client",
     "Vm201ConnectionError",
-    "Vm201HttpClient",
-    "Vm201HttpEndpoints",
-    "Vm201ProtocolError",
-    "Vm201State",
-    "Vm201TcpClient",
+    "Vm201Data",
+    "Vm201Error",
+    "Vm201Names",
+    "Vm201ParseError",
 ]
-
-
-def __getattr__(name: str) -> Any:
-    if name in {"Vm201HttpClient", "Vm201HttpEndpoints"}:
-        from .http import Vm201HttpClient, Vm201HttpEndpoints
-
-        return {
-            "Vm201HttpClient": Vm201HttpClient,
-            "Vm201HttpEndpoints": Vm201HttpEndpoints,
-        }[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-

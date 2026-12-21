@@ -1,201 +1,185 @@
-"""State coordinator for the VM201 integration."""
+"""Coordinator and independent name refresh handling for VM201."""
 
 from __future__ import annotations
 
+import logging
+from asyncio import Lock
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
-
-from .pyvm201 import (
-    NtpSettings,
-    TimerProgram,
-    Vm201HttpClient,
-    Vm201State,
-    Vm201TcpClient,
-)
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
-    CONF_HTTP_PORT,
-    CONF_TCP_PORT,
+    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    EVENT_CHANNEL_NAME_CHANGED,
-    EVENT_STATE_CHANGED,
+    NAME_REFRESH_INTERVAL,
     STORE_VERSION,
 )
+from .pyvm201 import (
+    TimerProgram,
+    Vm201AuthError,
+    Vm201Client,
+    Vm201ConnectionError,
+    Vm201Data,
+    Vm201Names,
+    Vm201ParseError,
+)
+
+_LOGGER = logging.getLogger(__name__)
 
 
-class Vm201Coordinator:
-    """Coordinate live TCP state and persisted configuration."""
+class Vm201Coordinator(DataUpdateCoordinator[Vm201Data]):
+    """Poll live state and refresh channel labels independently."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        self.hass = hass
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: Vm201Client,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN} ({entry.entry_id})",
+            update_interval=timedelta(
+                seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+            ),
+        )
         self.entry = entry
-        self.state = Vm201State()
+        self.client = client
+        self._name_lock = Lock()
         self._store: Store[dict[str, Any]] = Store(
+            hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}.names"
+        )
+        self._legacy_store: Store[dict[str, Any]] = Store(
             hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
-        self._listeners: set[Any] = set()
-        data = entry.data
-        options = entry.options
-        self.http = Vm201HttpClient(
-            data["host"],
-            options.get(CONF_HTTP_PORT, data.get(CONF_HTTP_PORT, 80)),
-            data.get("username", ""),
-            data.get("password", ""),
-        )
-        self.tcp = Vm201TcpClient(
-            data["host"],
-            options.get(CONF_TCP_PORT, data.get(CONF_TCP_PORT, 9760)),
-            data.get("username", ""),
-            data.get("password", ""),
-            on_state=self._on_state,
-            on_connection=self._on_connection,
-        )
-        self.tcp.state = self.state
+        self.data = Vm201Data()
 
-    async def async_start(self) -> None:
-        await self.async_load()
-        self.tcp.state = self.state
-        self.hass.async_create_task(self.tcp.run_forever(), eager_start=True)
-
-    async def async_stop(self) -> None:
-        await self.tcp.close()
-        await self.http.close()
-
-    @callback
-    def async_add_listener(self, listener: Any) -> Any:
-        self._listeners.add(listener)
-
-        @callback
-        def remove() -> None:
-            self._listeners.discard(listener)
-
-        return remove
-
-    @callback
-    def _notify_listeners(self) -> None:
-        for listener in tuple(self._listeners):
-            listener()
-
-    async def _on_state(
-        self, state: Vm201State, event: dict[str, object]
-    ) -> None:
-        self.state = state
-        event_name = str(event["event"])
-        if event_name == EVENT_CHANNEL_NAME_CHANGED:
-            self.hass.bus.async_fire(event_name, dict(event))
-            await self.async_save()
-        elif event_name == EVENT_STATE_CHANGED:
-            self.hass.bus.async_fire(event_name, dict(event))
-        self._notify_listeners()
-
-    async def _on_connection(self, connected: bool) -> None:
-        self.state.connected = connected
-        self._notify_listeners()
-
-    async def async_load(self) -> None:
+    async def async_load_cached_names(self) -> bool:
+        """Load last-known valid names before the first online refresh."""
         stored = await self._store.async_load()
-        if not stored:
-            return
-        names = stored.get("output_names", {})
-        display_names = stored.get("output_display_names", {})
-        for index, output in enumerate(self.state.outputs):
-            output.name = str(names.get(str(index), output.name))
-            output.display_name = str(display_names.get(str(index), ""))
-        self.state.input_channel.name = str(
-            stored.get("input_name", self.state.input_channel.name)
+        legacy = await self._legacy_store.async_load()
+        names_data = stored.get("names") if isinstance(stored, dict) else None
+        if (
+            not isinstance(names_data, dict)
+            and isinstance(legacy, dict)
+            and isinstance(legacy.get("output_names"), dict)
+        ):
+            names_data = {
+                "outputs": [
+                    str(legacy["output_names"].get(str(index), f"Relay {index + 1}"))
+                    for index in range(8)
+                ],
+                "input_name": str(legacy.get("input_name", "Input")),
+            }
+        has_valid_names = False
+        if isinstance(names_data, dict):
+            try:
+                self.data = self.data.with_names(Vm201Names.from_dict(names_data))
+                has_valid_names = True
+            except (TypeError, ValueError):
+                _LOGGER.warning("Ignoring invalid cached VM201 names")
+        if isinstance(legacy, dict) and isinstance(legacy.get("timers"), dict):
+            programs: list[TimerProgram] = []
+            for raw_timer in legacy["timers"].values():
+                if not isinstance(raw_timer, dict):
+                    continue
+                try:
+                    program = TimerProgram.from_dict(raw_timer)
+                except (KeyError, TypeError, ValueError):
+                    _LOGGER.warning("Ignoring invalid persisted VM201 timer slot")
+                    continue
+                if 1 <= program.slot <= 28:
+                    programs.append(program)
+            self.data = replace(
+                self.data, timer_programs=tuple(sorted(programs, key=lambda p: p.slot))
+            )
+        return has_valid_names
+
+    async def _async_update_data(self) -> Vm201Data:
+        try:
+            fetched = await self.client.async_fetch_data(self.data.names)
+            return replace(
+                self.data,
+                outputs=fetched.outputs,
+                input_channel=fetched.input_channel,
+            )
+        except Vm201AuthError as err:
+            raise ConfigEntryAuthFailed from err
+        except (Vm201ConnectionError, Vm201ParseError) as err:
+            raise UpdateFailed(str(err)) from err
+
+    async def async_refresh_names(self, *, report_error: bool = False) -> bool:
+        """Fetch, validate, cache, and atomically publish a complete name map."""
+        async with self._name_lock:
+            try:
+                names = await self.client.async_fetch_names()
+            except Vm201AuthError as err:
+                if report_error:
+                    raise ConfigEntryAuthFailed from err
+                _LOGGER.error("VM201 name refresh failed authentication")
+                return False
+            except (Vm201ConnectionError, Vm201ParseError) as err:
+                if report_error:
+                    raise UpdateFailed(str(err)) from err
+                _LOGGER.warning(
+                    "VM201 name refresh failed; retaining last valid names: %s", err
+                )
+                return False
+
+            if names == self.data.names:
+                await self._store.async_save({"names": names.as_dict()})
+                return True
+            self.async_set_updated_data(replace(self.data, names=names))
+            await self._store.async_save({"names": names.as_dict()})
+            return True
+
+    @callback
+    def async_periodic_name_refresh(self, _now: Any) -> None:
+        """Coalesce periodic name refresh with manual and overlapping refreshes."""
+        self.hass.async_create_task(
+            self.async_refresh_names(),
+            name=f"{DOMAIN} periodic name refresh",
         )
-        timers = stored.get("timers", {})
-        self.state.timers = {
-            int(slot): TimerProgram.from_dict(timer)
-            for slot, timer in timers.items()
-            if isinstance(timer, dict)
-        }
-        ntp = stored.get("ntp")
-        if isinstance(ntp, dict):
-            self.state.ntp = NtpSettings.from_dict(ntp)
 
-    async def async_save(self) -> None:
-        await self._store.async_save(self.export_data())
+    async def async_set_output(self, channel: int, enabled: bool) -> None:
+        await self.client.async_set_output(channel, enabled)
+        await self.async_request_refresh()
 
-    def export_data(self) -> dict[str, Any]:
-        return {
-            "output_names": {
-                str(index): output.name for index, output in enumerate(self.state.outputs)
-            },
-            "output_display_names": {
-                str(index): output.display_name
-                for index, output in enumerate(self.state.outputs)
-            },
-            "input_name": self.state.input_channel.name,
-            "timers": {
-                str(slot): timer.as_dict() for slot, timer in self.state.timers.items()
-            },
-            "ntp": self.state.ntp.as_dict(),
-        }
+    async def async_set_channel_timer(self, channel: int, enabled: bool) -> None:
+        await self.client.async_set_channel_timer(channel, enabled)
+        await self.async_request_refresh()
 
-    async def async_import(self, data: dict[str, Any]) -> None:
-        names = data.get("output_names", {})
-        display_names = data.get("output_display_names", {})
-        if not isinstance(names, dict) or not isinstance(display_names, dict):
-            raise ValueError("backup output name fields must be objects")
-        for index, output in enumerate(self.state.outputs):
-            if str(index) in names:
-                output.name = str(names[str(index)])[:16]
-            if str(index) in display_names:
-                output.display_name = str(display_names[str(index)])
-        if "input_name" in data:
-            self.state.input_channel.name = str(data["input_name"])
-        timers = data.get("timers")
-        if not isinstance(timers, dict):
-            raise ValueError("backup timers field must be an object")
-        imported: dict[int, TimerProgram] = {}
-        for raw_slot, raw_timer in timers.items():
-            if not isinstance(raw_timer, dict):
-                raise ValueError("each timer in a backup must be an object")
-            timer = TimerProgram.from_dict(raw_timer)
-            if timer.slot not in range(1, 29):
-                raise ValueError("timer slots in a backup must be between 1 and 28")
-            imported[int(raw_slot)] = timer
-        ntp = data.get("ntp")
-        if not isinstance(ntp, dict):
-            raise ValueError("backup ntp field must be an object")
-        self.state.timers = imported
-        self.state.ntp = NtpSettings.from_dict(ntp)
-        await self.async_save()
-        self._notify_listeners()
-
-    async def async_sync_status(self) -> None:
-        await self.tcp.request_status()
-
-    async def async_sync_ntp(self) -> None:
-        await self.http.sync_ntp()
-        self.state.ntp = replace(
-            self.state.ntp, last_synced_iso=datetime.now(UTC).isoformat()
-        )
-        await self.async_save()
-        self._notify_listeners()
+    async def async_pulse_channel(self, channel: int, duration: int, unit: str) -> None:
+        await self.client.async_pulse_channel(channel, duration, unit)
+        await self.async_request_refresh()
 
     async def async_set_timer(self, timer: TimerProgram) -> None:
-        await self.http.set_timer(timer)
-        self.state.timers[timer.slot] = timer
-        await self.async_save()
-        self._notify_listeners()
+        await self.client.async_set_timer(timer)
+        programs = {program.slot: program for program in self.data.timer_programs}
+        programs[timer.slot] = timer
+        updated = tuple(programs[slot] for slot in sorted(programs))
+        self.async_set_updated_data(replace(self.data, timer_programs=updated))
+        await self._legacy_store.async_save(
+            {"timers": {str(program.slot): program.as_dict() for program in updated}}
+        )
 
     async def async_clear_timer(self, slot: int) -> None:
-        await self.http.clear_timer(slot)
-        self.state.timers.pop(slot, None)
-        await self.async_save()
-        self._notify_listeners()
+        await self.client.async_clear_timer(slot)
+        updated = tuple(
+            program for program in self.data.timer_programs if program.slot != slot
+        )
+        self.async_set_updated_data(replace(self.data, timer_programs=updated))
+        await self._legacy_store.async_save(
+            {"timers": {str(program.slot): program.as_dict() for program in updated}}
+        )
 
-    async def async_rename_output(self, index: int, name: str) -> None:
-        cleaned = "".join(char for char in name if 0x20 <= ord(char) <= 0x7E)[:16]
-        await self.http.rename_channel(1 << index, cleaned)
-        self.state.outputs[index].name = cleaned
-        await self.async_save()
-        self._notify_listeners()
 
+NAME_REFRESH_DELTA = timedelta(minutes=NAME_REFRESH_INTERVAL)

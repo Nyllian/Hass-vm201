@@ -3,19 +3,21 @@
 from homeassistant.const import Platform
 
 DOMAIN = "vm201"
-DEFAULT_TCP_PORT = 9760
 DEFAULT_HTTP_PORT = 80
+DEFAULT_SCAN_INTERVAL = 10
+MIN_SCAN_INTERVAL = 5
+NAME_REFRESH_INTERVAL = 15
+STORE_VERSION = 1
+CONF_HTTP_PORT = "http_port"
+
 PLATFORMS = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
-    Platform.NUMBER,
-    Platform.SELECT,
     Platform.SWITCH,
-    Platform.TEXT,
 ]
-STORE_VERSION = 1
-EVENT_STATE_CHANGED = "vm201_state_changed"
-EVENT_CHANNEL_NAME_CHANGED = "vm201_channel_name_changed"
-CONF_TCP_PORT = "tcp_port"
-CONF_HTTP_PORT = "http_port"
 
+LEGACY_NAME_UNIQUE_ID_SUFFIXES = tuple(
+    [f"_relay_{index}_name" for index in range(1, 9)]
+    + ["_input_1_name"]
+    + [f"_timer_slot_{slot:02d}_name" for slot in range(1, 29)]
+)

@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "button": {
+      "refresh_names": {
+        "default": "mdi:refresh"
+      }
+    }
+  }
+}

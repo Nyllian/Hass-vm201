@@ -1,0 +1,53 @@
+rules:
+  config-flow:
+    status: done
+    comment: UI setup, reconfigure, options, and reauth validate VM201 access.
+  test-coverage:
+    status: todo
+    comment: Parser fixtures are covered; Home Assistant coordinator and registry fixture tests remain.
+  unique-config-entry:
+    status: done
+    comment: Host is used as the config-entry unique ID.
+  unique-entity-ids:
+    status: done
+    comment: Current relay, timer, input, and refresh-button unique IDs are stable.
+  entity-unavailable:
+    status: done
+    comment: DataUpdateCoordinator propagates state polling availability.
+  strict-typing:
+    status: todo
+    comment: Typed data and client models exist; full mypy validation is pending.
+  action-setup:
+    status: done
+    comment: Legacy pulse service is registered through schema validation.
+  config-entry-unloading:
+    status: done
+    comment: Platforms, update listener, and periodic refresh callbacks unload with the entry.
+  reauthentication-flow:
+    status: done
+    comment: Authentication failures map to ConfigEntryAuthFailed and reauth.
+  entity-translations:
+    status: done
+    comment: Static button text is translated in English and Dutch.
+  diagnostics:
+    status: done
+    comment: Diagnostics expose status and counts without credentials.
+  docs-examples:
+    status: done
+    comment: README and migration guide document setup and limitations.
+  discovery:
+    status: exempt
+    comment: The supplied VM201 contract provides no verified discovery mechanism.
+  async-dependency:
+    status: done
+    comment: aiohttp requests are asynchronous and reuse Home Assistant's shared session.
+  inject-websession:
+    status: done
+    comment: Vm201Client receives Home Assistant's shared aiohttp ClientSession.
+  platinum-test-coverage:
+    status: todo
+    comment: Full Home Assistant integration and device-level coverage remains.
+
+verification:
+  official_certification: false
+  note: This custom integration does not self-certify Home Assistant Platinum status.

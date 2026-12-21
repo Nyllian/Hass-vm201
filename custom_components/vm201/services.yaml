@@ -7,16 +7,27 @@ pulse_channel:
     channel:
       required: true
       selector:
-        number: {min: 1, max: 8, step: 1, mode: box}
+        number:
+          min: 1
+          max: 8
+          step: 1
+          mode: box
     duration:
       required: true
       selector:
-        number: {min: 1, max: 99, step: 1, mode: box}
+        number:
+          min: 1
+          max: 99
+          step: 1
+          mode: box
     unit:
       required: true
       selector:
         select:
-          options: [s, m, h]
+          options:
+            - s
+            - m
+            - h
 set_timer:
   fields:
     entry_id: {required: false, selector: {text: {}}}
@@ -45,8 +56,7 @@ set_timer:
       required: false
       default: "on"
       selector:
-        select:
-          options: ["on", "off", pulse]
+        select: {options: ["on", "off", pulse]}
     pulse_duration:
       required: false
       default: 1
@@ -56,8 +66,7 @@ set_timer:
       required: false
       default: s
       selector:
-        select:
-          options: [s, m, h]
+        select: {options: [s, m, h]}
 clear_timer:
   fields:
     entry_id: {required: false, selector: {text: {}}}
@@ -65,35 +74,3 @@ clear_timer:
       required: true
       selector:
         number: {min: 1, max: 28, step: 1, mode: box}
-rename_channels:
-  fields:
-    entry_id: {required: false, selector: {text: {}}}
-    output_1_name: {required: false, selector: {text: {}}}
-    output_2_name: {required: false, selector: {text: {}}}
-    output_3_name: {required: false, selector: {text: {}}}
-    output_4_name: {required: false, selector: {text: {}}}
-    output_5_name: {required: false, selector: {text: {}}}
-    output_6_name: {required: false, selector: {text: {}}}
-    output_7_name: {required: false, selector: {text: {}}}
-    output_8_name: {required: false, selector: {text: {}}}
-    input_name: {required: false, selector: {text: {}}}
-configure_ntp:
-  fields:
-    entry_id: {required: false, selector: {text: {}}}
-    enabled: {required: false, default: true, selector: {boolean: {}}}
-    server: {required: true, selector: {text: {}}}
-    timezone_offset_minutes:
-      required: true
-      selector:
-        number: {min: -720, max: 840, step: 15, mode: box}
-    dst_enabled: {required: false, default: true, selector: {boolean: {}}}
-export_backup:
-  fields:
-    entry_id: {required: false, selector: {text: {}}}
-  response:
-    optional: false
-import_backup:
-  fields:
-    entry_id: {required: false, selector: {text: {}}}
-    backup: {required: true, selector: {object: {}}}
-

@@ -3,9 +3,11 @@
   "name": "Velleman VM201",
   "codeowners": ["@Nyllian"],
   "config_flow": true,
-  "documentation": "https://github.com/Nyllian/velleman-vm201-home-assistant",
+  "documentation": "https://github.com/Nyllian/Hass-vm201",
+  "issue_tracker": "https://github.com/Nyllian/Hass-vm201/issues",
   "integration_type": "device",
-  "iot_class": "local_push",
-  "version": "0.1.1"
+  "iot_class": "local_polling",
+  "loggers": ["custom_components.vm201"],
+  "version": "0.2.0"
 }
 
