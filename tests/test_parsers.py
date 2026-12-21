@@ -3,7 +3,12 @@ from pathlib import Path
 import pytest
 
 from pyvm201 import TimerAction, TimerProgram, Vm201Data, Vm201Names, Vm201ParseError
-from pyvm201.parsers import parse_names, parse_state
+from pyvm201.parsers import (
+    parse_names,
+    parse_schedules,
+    parse_state,
+    parse_toggle_actions,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -19,9 +24,9 @@ def test_parse_complete_names_without_row_order_dependency() -> None:
         "centr vdp L",
         "centr vdp H",
         "Tuin verlichting",
-        "Relay 8",
+        "Gara verlichting",
     )
-    assert names.input_name == "Alarm contact"
+    assert names.input_name == "Input"
 
 
 def test_duplicate_text_labels_remain_separate_channels() -> None:
@@ -109,6 +114,47 @@ def test_parse_state_maps_every_output_timer_and_input() -> None:
         True,
     ]
     assert input_state.is_active
+
+
+def test_parse_live_toggle_actions() -> None:
+    actions = parse_toggle_actions(
+        (FIXTURES / "index_valid.html").read_text(encoding="utf-8")
+    )
+
+    assert actions["led"][0] == "cgi/leds.cgi?led=0"
+    assert actions["timer"][7] == "cgi/timers.cgi?timer=7"
+
+
+def test_parse_timer_overview_by_slot_and_channel_name() -> None:
+    names = parse_names((FIXTURES / "names_valid.html").read_text(encoding="utf-8"))
+    schedules = parse_schedules(
+        (FIXTURES / "timers_valid.html").read_text(encoding="utf-8"),
+        names,
+    )
+
+    assert [schedule.as_dict() for schedule in schedules] == [
+        {
+            "slot": 1,
+            "channel": 2,
+            "day": "Every day",
+            "time": "17:00",
+            "action": "On",
+        },
+        {
+            "slot": 2,
+            "channel": 2,
+            "day": "Every day",
+            "time": "7:30",
+            "action": "Off",
+        },
+        {
+            "slot": 7,
+            "channel": 8,
+            "day": "Every day",
+            "time": "17:00",
+            "action": "Pulse 2sec",
+        },
+    ]
 
 
 def test_names_round_trip_cache_data() -> None:

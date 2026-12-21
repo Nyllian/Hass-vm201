@@ -21,3 +21,12 @@ LEGACY_NAME_UNIQUE_ID_SUFFIXES = tuple(
     + ["_input_1_name"]
     + [f"_timer_slot_{slot:02d}_name" for slot in range(1, 29)]
 )
+
+OBSOLETE_UNIQUE_ID_SUFFIXES = (
+    "_tcp_link",
+    "_sync_status",
+    "_sync_ntp",
+    "_ntp_tz_offset",
+    "_active_timer_slot",
+    "_ntp_server",
+)

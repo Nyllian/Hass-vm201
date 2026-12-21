@@ -35,3 +35,5 @@ class Vm201InputSensor(Vm201Entity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return self.coordinator.data.input_channel.is_active
+
+    _attr_translation_key = "digital_input"

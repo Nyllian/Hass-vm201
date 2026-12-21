@@ -4,22 +4,28 @@ rules:
     comment: UI setup, reconfigure, options, and reauth validate VM201 access.
   test-coverage:
     status: todo
-    comment: Parser fixtures are covered; Home Assistant coordinator and registry fixture tests remain.
+    comment: Parser, HTTP toggle, icon, category, and registry tests exist; coordinator fixtures remain.
   unique-config-entry:
     status: done
     comment: Host is used as the config-entry unique ID.
   unique-entity-ids:
     status: done
-    comment: Current relay, timer, input, and refresh-button unique IDs are stable.
+    comment: Relay/timer/input IDs are stable after an exact timer-ID migration; slot IDs and entity IDs are preserved.
   entity-unavailable:
     status: done
     comment: DataUpdateCoordinator propagates state polling availability.
   strict-typing:
-    status: todo
-    comment: Typed data and client models exist; full mypy validation is pending.
+    status: done
+    comment: pyvm201 and the custom integration pass strict mypy validation in CI.
   action-setup:
     status: done
-    comment: Legacy pulse service is registered through schema validation.
+    comment: Timer services use schema validation and discovered form actions.
+  action-exceptions:
+    status: done
+    comment: Command and refresh failures use translated HomeAssistantError exceptions.
+  icon-translations:
+    status: done
+    comment: Relay, timer, input, and refresh entities use state-aware icons.json keys.
   config-entry-unloading:
     status: done
     comment: Platforms, update listener, and periodic refresh callbacks unload with the entry.
@@ -28,7 +34,7 @@ rules:
     comment: Authentication failures map to ConfigEntryAuthFailed and reauth.
   entity-translations:
     status: done
-    comment: Static button text is translated in English and Dutch.
+    comment: Entity domains and static labels are translated in English and Dutch.
   diagnostics:
     status: done
     comment: Diagnostics expose status and counts without credentials.

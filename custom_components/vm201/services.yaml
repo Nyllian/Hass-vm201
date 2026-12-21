@@ -1,33 +1,3 @@
-pulse_channel:
-  fields:
-    entry_id:
-      required: false
-      selector:
-        text:
-    channel:
-      required: true
-      selector:
-        number:
-          min: 1
-          max: 8
-          step: 1
-          mode: box
-    duration:
-      required: true
-      selector:
-        number:
-          min: 1
-          max: 99
-          step: 1
-          mode: box
-    unit:
-      required: true
-      selector:
-        select:
-          options:
-            - s
-            - m
-            - h
 set_timer:
   fields:
     entry_id: {required: false, selector: {text: {}}}
@@ -66,7 +36,7 @@ set_timer:
       required: false
       default: s
       selector:
-        select: {options: [s, m, h]}
+        select: {options: [s]}
 clear_timer:
   fields:
     entry_id: {required: false, selector: {text: {}}}

@@ -1,5 +1,24 @@
 {
   "entity": {
+    "switch": {
+      "relay": {
+        "default": "mdi:electric-switch",
+        "state": {
+          "on": "mdi:electric-switch-closed"
+        }
+      },
+      "relay_timer": {
+        "default": "mdi:timer-off-outline",
+        "state": {
+          "on": "mdi:timer-outline"
+        }
+      }
+    },
+    "binary_sensor": {
+      "digital_input": {
+        "default": "mdi:import"
+      }
+    },
     "button": {
       "refresh_names": {
         "default": "mdi:refresh"

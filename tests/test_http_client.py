@@ -32,6 +32,51 @@ class FakeSession:
         return self.response
 
 
+class ToggleSession:
+    def __init__(self) -> None:
+        self.leds = [False] * 8
+        self.timers = [False] * 8
+        self.calls: list[tuple[str, str]] = []
+
+    def request(self, method, url, **kwargs):
+        path = str(url.relative())
+        self.calls.append((method, path))
+        if path == "/cgi/status.cgi":
+            return FakeResponse(200, self._status(), path)
+        if path == "/index.html":
+            links = "".join(
+                (
+                    f'<a href="cgi/leds.cgi?led={index}" id="led{index}">x</a>'
+                    f'<a href="cgi/timers.cgi?timer={index}" id="timer{index}">x</a>'
+                )
+                for index in range(8)
+            )
+            return FakeResponse(200, links, path)
+        if path.startswith("/cgi/leds.cgi?led="):
+            index = int(path.rsplit("=", 1)[1])
+            self.leds[index] = not self.leds[index]
+            return FakeResponse(200, "", path)
+        if path.startswith("/cgi/timers.cgi?timer="):
+            index = int(path.rsplit("=", 1)[1])
+            self.timers[index] = not self.timers[index]
+            return FakeResponse(200, "", path)
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    def _status(self) -> str:
+        leds = "".join(
+            f'<led id="{index}">{int(value)}</led>'
+            for index, value in enumerate(self.leds)
+        )
+        timers = "".join(
+            f'<timer id="{index}">{int(value)}</timer>'
+            for index, value in enumerate(self.timers)
+        )
+        return (
+            f"<status><leds>{leds}</leds><timers>{timers}</timers>"
+            "<input>0</input></status>"
+        )
+
+
 @pytest.mark.asyncio
 async def test_client_joins_base_path_and_reuses_basic_auth() -> None:
     session = FakeSession(FakeResponse(200, "<html></html>", "/vm201/"))
@@ -73,3 +118,30 @@ async def test_client_maps_non_success_status() -> None:
 
     with pytest.raises(Vm201ConnectionError, match="503"):
         await client.async_validate_connection()
+
+
+@pytest.mark.asyncio
+async def test_relay_switch_is_idempotent_and_verifies_toggle() -> None:
+    session = ToggleSession()
+    client = Vm201Client(session, "192.0.2.10")
+
+    await client.async_set_output(1, False)
+    assert session.calls == [("GET", "/cgi/status.cgi")]
+
+    result = await client.async_set_output(1, True)
+    assert session.calls[-3:] == [
+        ("GET", "/index.html"),
+        ("GET", "/cgi/leds.cgi?led=0"),
+        ("GET", "/cgi/status.cgi"),
+    ]
+    assert result.outputs[0].is_on
+
+
+@pytest.mark.asyncio
+async def test_timer_switch_uses_discovered_status_link() -> None:
+    session = ToggleSession()
+    client = Vm201Client(session, "192.0.2.10")
+
+    await client.async_set_channel_timer(3, True)
+
+    assert ("GET", "/cgi/timers.cgi?timer=2") in session.calls

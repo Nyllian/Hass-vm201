@@ -20,6 +20,7 @@ from .const import (
     DEFAULT_HTTP_PORT,
     DOMAIN,
     LEGACY_NAME_UNIQUE_ID_SUFFIXES,
+    OBSOLETE_UNIQUE_ID_SUFFIXES,
     PLATFORMS,
 )
 from .coordinator import NAME_REFRESH_DELTA, Vm201Coordinator
@@ -82,33 +83,47 @@ async def async_unload_entry(hass: HomeAssistant, entry: Vm201ConfigEntry) -> bo
     if unloaded:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.data[DOMAIN]:
-            for service in ("pulse_channel", "set_timer", "clear_timer"):
+            for service in ("set_timer", "clear_timer"):
                 hass.services.async_remove(DOMAIN, service)
     return unloaded
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove only positively identified obsolete name entities."""
-    if entry.version > 2:
+    if entry.version > 3:
         _LOGGER.error(
             "Cannot migrate VM201 entry from future version %s", entry.version
         )
         return False
-    if entry.version == 1:
+    if entry.version < 3:
         registry = er.async_get(hass)
         removed = 0
         for entity_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
             if not entity_entry.unique_id.startswith(entry.entry_id):
                 continue
-            if any(
+            if entity_entry.domain == "switch" and entity_entry.unique_id.startswith(
+                f"{entry.entry_id}_channel_timer_"
+            ):
+                channel = entity_entry.unique_id.rsplit("_", 1)[-1]
+                registry.async_update_entity(
+                    entity_entry.entity_id,
+                    new_unique_id=f"{entry.entry_id}_relay_{channel}_timer",
+                )
+                continue
+            obsolete_name = any(
                 entity_entry.unique_id.endswith(suffix)
                 for suffix in LEGACY_NAME_UNIQUE_ID_SUFFIXES
-            ):
+            )
+            obsolete_control = any(
+                entity_entry.unique_id.endswith(suffix)
+                for suffix in OBSOLETE_UNIQUE_ID_SUFFIXES
+            )
+            if obsolete_name or obsolete_control:
                 registry.async_remove(entity_entry.entity_id)
                 removed += 1
         data = dict(entry.data)
         data.pop("tcp_port", None)
-        hass.config_entries.async_update_entry(entry, data=data, version=2)
+        hass.config_entries.async_update_entry(entry, data=data, version=3)
         _LOGGER.info("VM201 migration removed %s obsolete name entities", removed)
     return True
 
@@ -127,16 +142,8 @@ def _get_coordinator(hass: HomeAssistant, entry_id: str | None) -> Vm201Coordina
 
 
 async def _async_register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, "pulse_channel"):
+    if hass.services.has_service(DOMAIN, "set_timer"):
         return
-
-    async def pulse_channel(call: ServiceCall) -> None:
-        coordinator = _get_coordinator(hass, call.data.get("entry_id"))
-        await coordinator.async_pulse_channel(
-            int(call.data["channel"]),
-            int(call.data["duration"]),
-            str(call.data["unit"]),
-        )
 
     async def set_timer(call: ServiceCall) -> None:
         time_value = str(call.data["time"])
@@ -166,23 +173,6 @@ async def _async_register_services(hass: HomeAssistant) -> None:
             int(call.data["slot"])
         )
 
-    hass.services.async_register(
-        DOMAIN,
-        "pulse_channel",
-        pulse_channel,
-        schema=vol.Schema(
-            {
-                vol.Optional("entry_id"): str,
-                vol.Required("channel"): vol.All(
-                    vol.Coerce(int), vol.Range(min=1, max=8)
-                ),
-                vol.Required("duration"): vol.All(
-                    vol.Coerce(int), vol.Range(min=1, max=99)
-                ),
-                vol.Required("unit"): vol.In(["s", "m", "h"]),
-            }
-        ),
-    )
     hass.services.async_register(
         DOMAIN,
         "set_timer",
@@ -215,7 +205,7 @@ async def _async_register_services(hass: HomeAssistant) -> None:
                 vol.Optional("pulse_duration", default=1): vol.All(
                     vol.Coerce(int), vol.Range(min=1, max=99)
                 ),
-                vol.Optional("pulse_unit", default="s"): vol.In(["s", "m", "h"]),
+                vol.Optional("pulse_unit", default="s"): vol.In(["s"]),
             }
         ),
     )

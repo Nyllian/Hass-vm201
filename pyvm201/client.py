@@ -9,8 +9,14 @@ from aiohttp import BasicAuth, ClientError, ClientResponse, ClientSession, Clien
 from yarl import URL
 
 from .errors import Vm201AuthError, Vm201ConnectionError
-from .models import TimerProgram, Vm201Data, Vm201Names
-from .parsers import parse_names, parse_state
+from .models import TimerProgram, TimerSchedule, Vm201Data, Vm201Names
+from .parsers import (
+    parse_form_action,
+    parse_names,
+    parse_schedules,
+    parse_state,
+    parse_toggle_actions,
+)
 
 
 class Vm201Client:
@@ -35,6 +41,7 @@ class Vm201Client:
         self._session = session
         self._auth = BasicAuth(username, password) if username or password else None
         self._timeout = ClientTimeout(total=request_timeout)
+        self._latest_names = Vm201Names()
 
     async def _request(
         self,
@@ -43,6 +50,9 @@ class Vm201Client:
         *,
         data: Mapping[str, Any] | None = None,
     ) -> str:
+        relative = URL(path)
+        if relative.scheme or relative.host:
+            raise Vm201ConnectionError("VM201 returned an unsafe external action URL")
         try:
             async with self._session.request(
                 method,
@@ -78,7 +88,8 @@ class Vm201Client:
 
     async def async_fetch_names(self) -> Vm201Names:
         """Fetch labels from the verified Manage names page."""
-        return parse_names(await self._request("GET", "/names.html"))
+        self._latest_names = parse_names(await self._request("GET", "/names.html"))
+        return self._latest_names
 
     async def async_fetch_data(self, names: Vm201Names) -> Vm201Data:
         """Fetch live relay and input states from the verified status resource."""
@@ -91,53 +102,100 @@ class Vm201Client:
             input_channel=input_state,
         )
 
-    async def async_set_output(self, channel: int, enabled: bool) -> None:
-        """Retain the previously supported output command contract."""
-        self._validate_channel(channel)
-        await self._request(
-            "POST",
-            "/cgi-bin/output.cgi",
-            data={"channel": channel, "state": int(enabled)},
+    async def async_fetch_schedules(
+        self, names: Vm201Names
+    ) -> tuple[TimerSchedule, ...]:
+        """Fetch raw schedule rows from the verified timer overview page."""
+        return parse_schedules(
+            await self._request("GET", "/timers.html"),
+            names,
         )
 
-    async def async_set_channel_timer(self, channel: int, enabled: bool) -> None:
-        """Retain the previously supported per-channel timer command."""
+    async def async_set_output(self, channel: int, enabled: bool) -> Vm201Data:
+        """Idempotently toggle one relay using the live status-page action."""
         self._validate_channel(channel)
-        await self._request(
-            "POST",
-            "/cgi-bin/output.cgi",
-            data={"channel": channel, "timer": int(enabled)},
-        )
+        current = await self.async_fetch_data(self._latest_names)
+        index = channel - 1
+        if current.outputs[index].is_on == enabled:
+            return current
+        actions = parse_toggle_actions(await self._request("GET", "/index.html"))
+        await self._request("GET", actions["led"][index])
+        verified = await self.async_fetch_data(self._latest_names)
+        if verified.outputs[index].is_on != enabled:
+            raise Vm201ConnectionError(
+                f"VM201 did not apply the requested state for relay {channel}"
+            )
+        return verified
 
-    async def async_pulse_channel(self, channel: int, duration: int, unit: str) -> None:
-        """Retain the previously supported pulse command contract."""
+    async def async_set_channel_timer(self, channel: int, enabled: bool) -> Vm201Data:
+        """Idempotently toggle one timer using the live status-page action."""
         self._validate_channel(channel)
-        if duration not in range(1, 100) or unit not in {"s", "m", "h"}:
-            raise ValueError("pulse duration must be 1..99 and unit must be s, m, or h")
-        await self._request(
-            "POST",
-            "/cgi-bin/pulse.cgi",
-            data={"channel": channel, "duration": duration, "unit": unit},
-        )
+        current = await self.async_fetch_data(self._latest_names)
+        index = channel - 1
+        if current.outputs[index].timer_running == enabled:
+            return current
+        actions = parse_toggle_actions(await self._request("GET", "/index.html"))
+        await self._request("GET", actions["timer"][index])
+        verified = await self.async_fetch_data(self._latest_names)
+        if verified.outputs[index].timer_running != enabled:
+            raise Vm201ConnectionError(
+                f"VM201 did not apply the requested timer state for relay {channel}"
+            )
+        return verified
 
     async def async_set_timer(self, timer: TimerProgram) -> None:
-        """Retain the previously supported timer form contract."""
+        """Submit one timer through the actual form discovered from the device."""
         if timer.slot not in range(1, 29):
             raise ValueError("timer slot must be between 1 and 28")
         if timer.channel_index not in range(8):
             raise ValueError("timer channel index must be between 0 and 7")
-        data = timer.as_dict()
-        data["weekday"] = "" if data["weekday"] is None else data["weekday"]
-        await self._request("POST", "/cgi-bin/timer.cgi", data=data)
-
-    async def async_clear_timer(self, slot: int) -> None:
-        """Retain the previously supported timer clear command."""
-        if slot not in range(1, 29):
-            raise ValueError("timer slot must be between 1 and 28")
+        if timer.pulse_unit != "s":
+            raise ValueError("VM201 firmware supports pulse durations in seconds only")
+        edit_page = await self._request("GET", f"/edit.html?row={timer.slot - 1}")
+        action = parse_form_action(edit_page, form_contains="prgaction")
+        day_map = {
+            "day": ((timer.weekday + 1) % 7) if timer.weekday is not None else 1,
+            "weekend": 7,
+            "working_days": 8,
+            "except_sunday": 9,
+            "every_day": 10,
+        }
         await self._request(
             "POST",
-            "/cgi-bin/timer.cgi",
-            data={"slot": slot, "enabled": 0, "clear": 1},
+            action,
+            data={
+                "row": timer.slot,
+                "channel": (timer.channel_index + 1) if timer.enabled else 0,
+                "prgday": day_map[timer.schedule],
+                "prghour": timer.hour,
+                "prgmin": timer.minute,
+                "prgaction": {
+                    "off": 1,
+                    "on": 2,
+                    "pulse": 3,
+                }[timer.action.value],
+                "prgpulse": timer.pulse_duration,
+            },
+        )
+
+    async def async_clear_timer(self, slot: int) -> None:
+        """Clear one timer through the actual form discovered from the device."""
+        if slot not in range(1, 29):
+            raise ValueError("timer slot must be between 1 and 28")
+        edit_page = await self._request("GET", f"/edit.html?row={slot - 1}")
+        action = parse_form_action(edit_page, form_contains="prgaction")
+        await self._request(
+            "POST",
+            action,
+            data={
+                "row": slot,
+                "channel": 0,
+                "prgday": 10,
+                "prghour": 0,
+                "prgmin": 0,
+                "prgaction": 0,
+                "prgpulse": 0,
+            },
         )
 
     @staticmethod

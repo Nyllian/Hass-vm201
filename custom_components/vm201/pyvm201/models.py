@@ -138,6 +138,7 @@ class Vm201Data:
         return replace(self, names=names)
 
     def schedules_for_channel(self, channel_index: int) -> tuple[TimerSchedule, ...]:
+        """Return parsed schedules, falling back to legacy stored programs."""
         parsed = tuple(
             schedule
             for schedule in self.schedules

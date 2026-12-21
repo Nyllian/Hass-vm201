@@ -7,7 +7,12 @@ from html.parser import HTMLParser
 from xml.etree import ElementTree
 
 from .errors import Vm201ParseError
-from .models import InputState, OutputState, Vm201Names
+from .models import (
+    InputState,
+    OutputState,
+    TimerSchedule,
+    Vm201Names,
+)
 
 _OUTPUT_FIELD = re.compile(
     r"(?:output|out|o(?:name)?)[\s_.\-\[\]]*([1-8])\b", re.IGNORECASE
@@ -25,7 +30,7 @@ class _NamesHtmlParser(HTMLParser):
         self._depth = 0
         self._text: list[str] = []
         self._inputs: list[dict[str, str | None]] = []
-        self.rows: list[tuple[str, list[dict[str, str | None]]]] = []
+        self.rows: list[tuple[str, tuple[dict[str, str | None], ...]]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         normalized_tag = tag.lower()
@@ -79,6 +84,75 @@ class _NamesHtmlParser(HTMLParser):
             self._text.append(data)
 
 
+class _LinkParser(HTMLParser):
+    """Collect VM201 links by explicit element id."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        values = dict(attrs)
+        element_id = values.get("id")
+        href = values.get("href")
+        if element_id and href:
+            self.links[element_id] = href
+
+
+class _TimerTableParser(HTMLParser):
+    """Collect timer overview rows by their edit row index."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._in_row = False
+        self._in_cell = False
+        self._cells: list[str] = []
+        self._cell_parts: list[str] = []
+        self._row: int | None = None
+        self.rows: dict[int, tuple[str, str, str, str]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        normalized_tag = tag.lower()
+        if normalized_tag == "tr":
+            self._in_row = True
+            self._cells = []
+            self._row = None
+        elif self._in_row and normalized_tag == "td":
+            self._in_cell = True
+            self._cell_parts = []
+        elif self._in_row and normalized_tag == "a":
+            href = dict(attrs).get("href") or ""
+            match = re.search(r"(?:^|[?&])row=(\d+)(?:&|$)", href)
+            if match:
+                self._row = int(match.group(1))
+
+    def handle_endtag(self, tag: str) -> None:
+        normalized_tag = tag.lower()
+        if self._in_cell and normalized_tag == "td":
+            self._cells.append(" ".join("".join(self._cell_parts).split()))
+            self._in_cell = False
+            self._cell_parts = []
+        elif self._in_row and normalized_tag == "tr":
+            if self._in_cell:
+                self._cells.append(" ".join("".join(self._cell_parts).split()))
+            if self._row is not None and len(self._cells) >= 4:
+                self.rows[self._row] = (
+                    self._cells[0],
+                    self._cells[1],
+                    self._cells[2],
+                    self._cells[3],
+                )
+            self._in_row = False
+            self._in_cell = False
+            self._cell_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._cell_parts.append(data)
+
+
 def parse_names(html: str) -> Vm201Names:
     """Parse all eight output labels and the input label atomically."""
     if not html.strip():
@@ -89,6 +163,10 @@ def parse_names(html: str) -> Vm201Names:
     input_name: str | None = None
 
     for label_text, inputs in parser.rows:
+        if len(inputs) != 1:
+            raise Vm201ParseError(
+                f"VM201 name row {label_text!r} does not contain exactly one field"
+            )
         for form_input in inputs:
             field = f"{form_input.get('name', '')} {form_input.get('id', '')}"
             output_from_text = _OUTPUT_TEXT.search(label_text)
@@ -121,6 +199,88 @@ def parse_names(html: str) -> Vm201Names:
         tuple(parsed[index] for index in range(1, 9)),
         input_name,
     )
+
+
+def parse_toggle_actions(html: str) -> dict[str, tuple[str, ...]]:
+    """Return exact relay and timer toggle links from the VM201 status page."""
+    parser = _LinkParser()
+    parser.feed(html)
+    relays: list[str] = []
+    timers: list[str] = []
+    for index in range(8):
+        relay = parser.links.get(f"led{index}")
+        timer = parser.links.get(f"timer{index}")
+        if relay is None or timer is None:
+            raise Vm201ParseError(
+                f"VM201 status page is missing toggle links for channel {index + 1}"
+            )
+        relays.append(relay)
+        timers.append(timer)
+    return {"led": tuple(relays), "timer": tuple(timers)}
+
+
+def parse_form_action(html: str, *, form_contains: str | None = None) -> str:
+    """Return a form action after optionally checking a required field."""
+    actions: list[str] = []
+
+    class _FormParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.current_action: str | None = None
+            self.fields: set[str] = set()
+
+        def handle_starttag(
+            self, tag: str, attrs: list[tuple[str, str | None]]
+        ) -> None:
+            values = dict(attrs)
+            if tag.lower() == "form":
+                self.current_action = values.get("action")
+                self.fields = set()
+            elif self.current_action is not None and values.get("name"):
+                self.fields.add(str(values["name"]))
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag.lower() != "form" or self.current_action is None:
+                return
+            if form_contains is None or form_contains in self.fields:
+                actions.append(self.current_action)
+            self.current_action = None
+
+    parser = _FormParser()
+    parser.feed(html)
+    if len(actions) != 1:
+        raise Vm201ParseError("VM201 page does not contain one expected form action")
+    return actions[0]
+
+
+def parse_schedules(html: str, names: Vm201Names) -> tuple[TimerSchedule, ...]:
+    """Parse all populated timer overview rows with stable zero-based slots."""
+    parser = _TimerTableParser()
+    parser.feed(html)
+    if not parser.rows:
+        raise Vm201ParseError("VM201 timer overview contains no schedule rows")
+
+    schedules: list[TimerSchedule] = []
+    for slot, (channel_name, day, time_value, action) in sorted(parser.rows.items()):
+        if channel_name == "-" and day == "-" and time_value == "-" and action == "-":
+            continue
+        matches = [
+            index for index, name in enumerate(names.outputs) if name == channel_name
+        ]
+        if len(matches) != 1:
+            raise Vm201ParseError(
+                f"Timer row {slot + 1} has an unknown or ambiguous channel"
+            )
+        schedules.append(
+            TimerSchedule(
+                slot=slot + 1,
+                channel_index=matches[0],
+                day=day,
+                time=time_value.strip(),
+                action=action,
+            )
+        )
+    return tuple(schedules)
 
 
 def _resolve_output_number(

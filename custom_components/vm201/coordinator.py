@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import logging
 from asyncio import Lock
+from collections.abc import Awaitable
 from dataclasses import replace
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -32,6 +33,7 @@ from .pyvm201 import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_CommandResult = TypeVar("_CommandResult")
 
 
 class Vm201Coordinator(DataUpdateCoordinator[Vm201Data]):
@@ -134,10 +136,25 @@ class Vm201Coordinator(DataUpdateCoordinator[Vm201Data]):
                 )
                 return False
 
-            if names == self.data.names:
+            schedules = self.data.schedules
+            try:
+                schedules = await self.client.async_fetch_schedules(names)
+            except Vm201AuthError as err:
+                if report_error:
+                    raise ConfigEntryAuthFailed from err
+                _LOGGER.error("VM201 timer refresh failed authentication")
+                return False
+            except (Vm201ConnectionError, Vm201ParseError) as err:
+                _LOGGER.warning(
+                    "VM201 timer refresh failed; retaining last valid schedules: %s",
+                    err,
+                )
+            if names == self.data.names and schedules == self.data.schedules:
                 await self._store.async_save({"names": names.as_dict()})
                 return True
-            self.async_set_updated_data(replace(self.data, names=names))
+            self.async_set_updated_data(
+                replace(self.data, names=names, schedules=schedules)
+            )
             await self._store.async_save({"names": names.as_dict()})
             return True
 
@@ -150,19 +167,31 @@ class Vm201Coordinator(DataUpdateCoordinator[Vm201Data]):
         )
 
     async def async_set_output(self, channel: int, enabled: bool) -> None:
-        await self.client.async_set_output(channel, enabled)
-        await self.async_request_refresh()
+        updated = await self._async_command(
+            self.client.async_set_output(channel, enabled)
+        )
+        self.async_set_updated_data(
+            replace(
+                self.data,
+                outputs=updated.outputs,
+                input_channel=updated.input_channel,
+            )
+        )
 
     async def async_set_channel_timer(self, channel: int, enabled: bool) -> None:
-        await self.client.async_set_channel_timer(channel, enabled)
-        await self.async_request_refresh()
-
-    async def async_pulse_channel(self, channel: int, duration: int, unit: str) -> None:
-        await self.client.async_pulse_channel(channel, duration, unit)
-        await self.async_request_refresh()
+        updated = await self._async_command(
+            self.client.async_set_channel_timer(channel, enabled)
+        )
+        self.async_set_updated_data(
+            replace(
+                self.data,
+                outputs=updated.outputs,
+                input_channel=updated.input_channel,
+            )
+        )
 
     async def async_set_timer(self, timer: TimerProgram) -> None:
-        await self.client.async_set_timer(timer)
+        await self._async_command(self.client.async_set_timer(timer))
         programs = {program.slot: program for program in self.data.timer_programs}
         programs[timer.slot] = timer
         updated = tuple(programs[slot] for slot in sorted(programs))
@@ -170,9 +199,10 @@ class Vm201Coordinator(DataUpdateCoordinator[Vm201Data]):
         await self._legacy_store.async_save(
             {"timers": {str(program.slot): program.as_dict() for program in updated}}
         )
+        await self.async_refresh_names()
 
     async def async_clear_timer(self, slot: int) -> None:
-        await self.client.async_clear_timer(slot)
+        await self._async_command(self.client.async_clear_timer(slot))
         updated = tuple(
             program for program in self.data.timer_programs if program.slot != slot
         )
@@ -180,6 +210,25 @@ class Vm201Coordinator(DataUpdateCoordinator[Vm201Data]):
         await self._legacy_store.async_save(
             {"timers": {str(program.slot): program.as_dict() for program in updated}}
         )
+        await self.async_refresh_names()
+
+    @staticmethod
+    async def _async_command(
+        awaitable: Awaitable[_CommandResult],
+    ) -> _CommandResult:
+        try:
+            return await awaitable
+        except Vm201AuthError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_auth_failed",
+            ) from err
+        except (Vm201ConnectionError, Vm201ParseError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
 
 NAME_REFRESH_DELTA = timedelta(minutes=NAME_REFRESH_INTERVAL)

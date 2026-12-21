@@ -52,17 +52,45 @@
     }
   },
   "entity": {
+    "switch": {
+      "relay": {
+        "name": "Relais"
+      },
+      "relay_timer": {
+        "name": "Relaistimer"
+      }
+    },
+    "binary_sensor": {
+      "digital_input": {
+        "name": "Digitale ingang"
+      }
+    },
     "button": {
       "refresh_names": {
         "name": "Namen vernieuwen"
       }
+    },
+    "sensor": {
+      "timer_slot": {
+        "name": "Timerslot"
+      }
+    }
+  },
+  "exceptions": {
+    "timer_slot_read_only": {
+      "message": "Ruwe timerslots zijn diagnostisch en alleen-lezen. Gebruik de timerservices om een slot te bewerken."
+    },
+    "name_refresh_failed": {
+      "message": "VM201-namen vernieuwen mislukt: {error}"
+    },
+    "command_auth_failed": {
+      "message": "VM201 weigerde de authenticatie voor deze opdracht. Meld de integratie opnieuw aan."
+    },
+    "command_failed": {
+      "message": "VM201-opdracht mislukt: {error}"
     }
   },
   "services": {
-    "pulse_channel": {
-      "name": "Kanaal pulseren",
-      "description": "Activeer één uitgang voor een begrensde duur."
-    },
     "set_timer": {
       "name": "Timer instellen",
       "description": "Maak of vervang één VM201-timerslot."

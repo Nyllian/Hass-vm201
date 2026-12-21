@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
-from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .coordinator import Vm201Coordinator
 from .entity import Vm201Entity
-from .pyvm201 import TimerProgram
+from .pyvm201 import TimerProgram, TimerSchedule
 
 
 async def async_setup_entry(
@@ -38,6 +40,9 @@ async def async_setup_entry(
 
 class Vm201RelaySwitch(Vm201Entity, SwitchEntity):
     """Represent one physical VM201 relay."""
+
+    _attr_device_class = SwitchDeviceClass.SWITCH
+    _attr_translation_key = "relay"
 
     def __init__(self, coordinator: Vm201Coordinator, index: int) -> None:
         super().__init__(coordinator)
@@ -75,10 +80,13 @@ class Vm201RelaySwitch(Vm201Entity, SwitchEntity):
 class Vm201ChannelTimerSwitch(Vm201Entity, SwitchEntity):
     """Enable or pause timer execution for one relay channel."""
 
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "relay_timer"
+
     def __init__(self, coordinator: Vm201Coordinator, index: int) -> None:
         super().__init__(coordinator)
         self._index = index
-        self._attr_unique_id = f"{coordinator.entry.entry_id}_channel_timer_{index + 1}"
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_relay_{index + 1}_timer"
 
     @property
     def name(self) -> str:
@@ -110,13 +118,27 @@ class Vm201ChannelTimerSwitch(Vm201Entity, SwitchEntity):
 
 
 class Vm201TimerSlotSwitch(Vm201Entity, SwitchEntity):
-    """Retain control of persisted v0.1 timer slots."""
+    """Expose one raw timer slot while preserving its legacy entity ID."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_translation_key = "timer_slot"
 
     def __init__(self, coordinator: Vm201Coordinator, slot: int) -> None:
         super().__init__(coordinator)
         self._slot = slot
         self._attr_unique_id = f"{coordinator.entry.entry_id}_timer_slot_{slot:02d}"
-        self._attr_entity_registry_enabled_default = self._program is not None
+
+    @property
+    def _schedule(self) -> TimerSchedule | None:
+        return next(
+            (
+                schedule
+                for schedule in self.coordinator.data.schedules
+                if schedule.slot == self._slot
+            ),
+            None,
+        )
 
     @property
     def _program(self) -> TimerProgram | None:
@@ -131,18 +153,22 @@ class Vm201TimerSlotSwitch(Vm201Entity, SwitchEntity):
 
     @property
     def name(self) -> str:
-        return (
-            self._program.name
-            if self._program and self._program.name
-            else (f"Timer slot {self._slot:02d}")
-        )
+        return f"Timer slot {self._slot:02d}"
+
+    @property
+    def original_name(self) -> str:
+        return self.name
 
     @property
     def is_on(self) -> bool:
-        return bool(self._program and self._program.enabled)
+        return self._schedule is not None or bool(
+            self._program and self._program.enabled
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        if self._schedule:
+            return self._schedule.as_dict()
         return (
             self._program.as_dict()
             if self._program
@@ -150,11 +176,13 @@ class Vm201TimerSlotSwitch(Vm201Entity, SwitchEntity):
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        if self._program is None:
-            raise ValueError(f"Timer slot {self._slot} is empty")
-        await self.coordinator.async_set_timer(replace(self._program, enabled=True))
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="timer_slot_read_only",
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        if self._program is None:
-            raise ValueError(f"Timer slot {self._slot} is empty")
-        await self.coordinator.async_set_timer(replace(self._program, enabled=False))
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="timer_slot_read_only",
+        )

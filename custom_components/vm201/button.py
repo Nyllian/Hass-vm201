@@ -2,12 +2,13 @@
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from .const import DOMAIN
 from .coordinator import Vm201Coordinator
 from .entity import Vm201Entity
 
@@ -34,4 +35,8 @@ class Vm201RefreshNamesButton(Vm201Entity, ButtonEntity):
         try:
             await self.coordinator.async_refresh_names(report_error=True)
         except UpdateFailed as err:
-            raise HomeAssistantError(str(err)) from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="name_refresh_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err

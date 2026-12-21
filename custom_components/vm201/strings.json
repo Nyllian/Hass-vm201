@@ -52,17 +52,45 @@
     }
   },
   "entity": {
+    "switch": {
+      "relay": {
+        "name": "Relay"
+      },
+      "relay_timer": {
+        "name": "Relay timer"
+      }
+    },
+    "binary_sensor": {
+      "digital_input": {
+        "name": "Digital input"
+      }
+    },
     "button": {
       "refresh_names": {
         "name": "Refresh names"
       }
+    },
+    "sensor": {
+      "timer_slot": {
+        "name": "Timer slot"
+      }
+    }
+  },
+  "exceptions": {
+    "timer_slot_read_only": {
+      "message": "Raw timer slots are diagnostic and read-only. Use the timer services to edit a slot."
+    },
+    "name_refresh_failed": {
+      "message": "VM201 name refresh failed: {error}"
+    },
+    "command_auth_failed": {
+      "message": "VM201 rejected the command authentication. Reauthenticate the integration."
+    },
+    "command_failed": {
+      "message": "VM201 command failed: {error}"
     }
   },
   "services": {
-    "pulse_channel": {
-      "name": "Pulse channel",
-      "description": "Activate one output for a bounded duration."
-    },
     "set_timer": {
       "name": "Set timer",
       "description": "Create or replace one VM201 timer slot."

@@ -10,7 +10,7 @@ entity IDs, and independently refreshed device labels.
 
 ## Features
 
-- Eight relay switches and eight timer-run switches.
+- Eight relay switches and eight separately categorized timer-enable switches.
 - Digital input with the VM201-provided label.
 - Relay, timer, and input names read from `Manage names`.
 - Manual **Namen vernieuwen** / **Refresh names** button.
@@ -59,17 +59,18 @@ Refreshes are serialized to prevent overlapping name requests.
 
 ## Commands and firmware caveat
 
-The relay, timer, pulse, and timer-slot POST contracts are retained from the
-previous integration for backward compatibility. Only the read paths `/names.html` and
-`/cgi/status.cgi` are verified by the historical device client. Before relying
-on writes, confirm the retained form contracts against the exact VM201 firmware:
+Relay and timer-enable controls reuse links discovered from the live status page.
+On current VM201 firmware, these resolve to:
 
-- `/cgi-bin/output.cgi`
-- `/cgi-bin/pulse.cgi`
-- `/cgi-bin/timer.cgi`
+- relay: `GET /cgi/leds.cgi?led={0..7}`
+- timer enable: `GET /cgi/timers.cgi?timer={0..7}`
 
-The integration intentionally does not expose a name-editing service because no
-verified write form was supplied.
+Each command refreshes status first, returns immediately when already in the
+requested state, toggles only when needed, and verifies the resulting status.
+Timer edits discover the form action from `edit.html?row={0..27}`.
+
+The integration intentionally does not expose pulse or name-editing services
+because no verified write contract was supplied for those features.
 
 ## Migration from 0.1
 
@@ -77,9 +78,10 @@ Version 0.2 removes the obsolete output/input name entities. Removal is restrict
 to exact historical unique-ID suffixes owned by the config entry. Relay, timer,
 input, custom entity IDs, and user-provided names remain intact.
 
-The 28 timerslot switches and their set/clear services remain for backward
-compatibility. The NTP, free-form channel-name, and unverified backup surfaces
-from 0.1 were removed from the Home Assistant UI. See
+The 28 timerslot rows remain as their original switch entities, but are now
+diagnostic, read-only, and disabled by default. Timer set and clear services
+remain. The NTP, free-form channel-name, and unverified backup
+surfaces from 0.1 were removed. See
 [MIGRATION.md](MIGRATION.md) for details.
 
 ## Development
@@ -95,9 +97,9 @@ Parser fixtures live in `tests/fixtures` and do not contain credentials.
 
 ## Device verification still required
 
-- Capture sanitized `Manage names`, timer-overview, and status responses from the
-  target VM201 firmware.
-- Verify relay, timer, and pulse POST forms.
+- Sanitized `Manage names`, timer-overview, and status fixtures were captured from
+  the current VM201 firmware.
+- Verify relay, timer-enable, and timer edit behavior after installation.
 - Confirm that timer-running bits are present in the status response.
 - Validate the final entity names and migration on a Home Assistant test instance.
 

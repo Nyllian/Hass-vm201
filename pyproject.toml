@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyvm201"
-version = "0.2.0"
+version = "0.3.0"
 description = "Async HTTP client and parsers for the Velleman VM201 network relay board"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,7 +20,12 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.9"]
+test = [
+  "mypy>=1.11",
+  "pytest>=8",
+  "pytest-asyncio>=0.23",
+  "ruff>=0.9",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -36,4 +41,8 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+files = ["pyvm201", "custom_components/vm201"]
+strict = true
 

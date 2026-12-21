@@ -9,10 +9,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import Vm201Coordinator
-from .pyvm201 import Vm201Data
 
 
-class Vm201Entity(CoordinatorEntity[Vm201Data]):
+class Vm201Entity(CoordinatorEntity[Vm201Coordinator]):
     """Base coordinator entity that synchronizes its original name."""
 
     _attr_has_entity_name = True
