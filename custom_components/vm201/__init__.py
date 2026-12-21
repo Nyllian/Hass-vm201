@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from pyvm201 import NtpSettings, TimerAction, TimerProgram, PulseUnit, ScheduleMask
+from .pyvm201 import NtpSettings, TimerAction, TimerProgram, PulseUnit, ScheduleMask
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import Vm201Coordinator

@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
-from pyvm201 import (
+from .pyvm201 import (
     NtpSettings,
     TimerProgram,
     Vm201HttpClient,

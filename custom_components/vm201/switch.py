@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from pyvm201 import TimerProgram
+from .pyvm201 import TimerProgram
 
 from .coordinator import Vm201Coordinator
 from .entity import Vm201Entity

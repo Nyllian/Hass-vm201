@@ -41,12 +41,13 @@ await client.run_forever()
 
 ## Home Assistant
 
-1. Install the `pyvm201` package in the Python environment used by Home
-   Assistant.
-2. Copy `custom_components/vm201` into Home Assistant's `config/custom_components`
-   directory.
-3. Restart Home Assistant.
-4. Add **Velleman VM201** through Settings > Devices & services.
+1. Install the integration through HACS, or copy `custom_components/vm201` into
+   Home Assistant's `config/custom_components` directory.
+2. Restart Home Assistant.
+3. Add **Velleman VM201** through Settings > Devices & services.
+
+The required `pyvm201` code is bundled with the integration, so no PyPI package
+installation or external Python dependency registration is needed.
 
 The integration stores HA-specific names, timer programs, and NTP settings in
 Home Assistant's `.storage` area.
